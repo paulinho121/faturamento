@@ -107,6 +107,25 @@ Menu do diretor → **Notas entrada** (`/dashboard/notas-entrada`). Base do mód
   oficial; combine com a contabilidade antes de usar.
 - Só o **diretor** acessa hoje (a conferência é feita no servidor). O perfil da contabilidade entra quando o módulo for criado.
 
+## Recuperar notas antigas (até 90 dias)
+
+A leitura normal (distNSU) **só anda para a frente**: a SEFAZ responde 656 (*"Deve ser utilizado o ultNSU nas solicitações
+subsequentes"*) a quem tenta reler um trecho que já foi entregue ao CNPJ — por isso o antigo "Reler desde o início" foi
+retirado. O período da tela também **não** faz a SEFAZ buscar por data: ele só decide o que é gravado. E com a data final
+preenchida, notas emitidas depois dela são descartadas (deixe o "até" vazio para a captura continuar).
+
+Para as notas que ficaram para trás, a tela **Certificado digital → Recuperar notas antigas** liga uma recuperação por CNPJ
+(migration `0104_dfe_recuperacao.sql`):
+
+- usa a consulta de **um NSU específico** (`consNSU`), que a SEFAZ oferece para buscar notas pontuais de até 90 dias;
+- começa no ponto atual da leitura e volta NSU por NSU até a **data inicial do período** (ou 90 dias atrás), **pulando os NSUs
+  que já temos** gravados;
+- no máximo **12 consultas por hora por CNPJ** (a SEFAZ permite 20) e 3 por rodada; quem consulta é o **agendador** (a cada
+  15 min), depois da leitura normal — sem agendador, a recuperação não anda;
+- 656 = para e espera 70 min; 15 notas seguidas mais antigas que a data limite (ou o NSU 1) = concluída e desliga sozinha;
+  5 erros seguidos = para;
+- as notas chegam como **resumo**; para o XML completo, registre a Ciência em Notas de entrada (o XML chega pela leitura normal).
+
 ## Limites e cuidados
 - Só **A1** (arquivo). Certificado em cartão ou token (A3) não funciona em servidor.
 - O certificado deve ser da empresa; para consultar o CNPJ de uma filial, ele precisa ser aceito pela SEFAZ para

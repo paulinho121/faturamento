@@ -21,6 +21,21 @@ interface Situacao {
   origem: 'painel' | 'variavel' | null
   certificado: CertificadoInfo | null
   certificados?: CertificadoInfo[]
+  recuperacao?: {
+    cnpj: string
+    ativa: boolean
+    nsu_atual: number
+    nsu_inicial: number | null
+    data_limite: string | null
+    recuperadas: number
+    puladas: number
+    consultas: number
+    proxima: string | null
+    ultimo_status: string | null
+    ultima_mensagem: string | null
+    iniciada_em: string | null
+    concluida_em: string | null
+  }[]
   nfse?: {
     cnpjs: {
       cnpj: string
@@ -106,7 +121,7 @@ function explicarRetorno(codigoOuTexto: string | null | undefined): { texto: str
     }
   }
   if (codigo === '632' || codigo === '589') {
-    return { tipo: 'erro', texto: 'A SEFAZ não reconheceu o ponto de leitura. Use "Reler desde o início" e busque de novo.' }
+    return { tipo: 'erro', texto: 'A SEFAZ não reconheceu o ponto de leitura. Avise o suporte antes de buscar de novo.' }
   }
   if (t.includes('sem conexão') || t.includes('timeout') || t.includes('não respondeu')) {
     return { tipo: 'erro', texto: 'Não foi possível falar com a SEFAZ agora (instabilidade ou bloqueio de conexão). O sistema tenta de novo sozinho em alguns minutos.' }
@@ -167,7 +182,7 @@ export function CertificadoPage() {
   const [periodoInicio, setPeriodoInicio] = useState('')
   const [periodoFim, setPeriodoFim] = useState('')
   const [salvandoPeriodo, setSalvandoPeriodo] = useState(false)
-  const [confirmandoReinicio, setConfirmandoReinicio] = useState(false)
+  const [alterandoRecuperacao, setAlterandoRecuperacao] = useState<string | null>(null)
   const inputArquivo = useRef<HTMLInputElement>(null)
   const buscandoRef = useRef(false)
 
@@ -236,14 +251,21 @@ export function CertificadoPage() {
     }
   }
 
-  async function reiniciarLeitura() {
-    setConfirmandoReinicio(false)
-    const { status, json } = await chamarApi('POST', { acao: 'reiniciar' })
+  // Liga (ou para) a recuperação de notas antigas de um CNPJ ('' = todos). Quem consulta é o agendador, devagar.
+  async function alterarRecuperacao(cnpj: string, ligar: boolean) {
+    setAlterandoRecuperacao(cnpj || 'todos')
+    const { status, json } = await chamarApi('POST', { acao: 'recuperar', cnpj: cnpj || undefined, ligar })
+    setAlterandoRecuperacao(null)
     if (status === 200) {
-      push('success', 'Leitura reiniciada. Clique em "Buscar notas agora" para reler a SEFAZ.')
+      push(
+        'success',
+        ligar
+          ? `Recuperação ligada até ${new Date(`${String(json.dataLimite)}T00:00:00`).toLocaleDateString('pt-BR')}. O agendador busca devagar (12 por hora por CNPJ).`
+          : 'Recuperação parada.'
+      )
       await carregar()
     } else {
-      push('error', String(json.erro ?? 'Não foi possível reiniciar a leitura.'))
+      push('error', String(json.erro ?? 'Não foi possível alterar a recuperação.'))
     }
   }
 
@@ -534,9 +556,16 @@ export function CertificadoPage() {
                 </div>
                 <p className="font-label-md text-label-md text-on-surface-variant">
                   A SEFAZ não filtra por data: ela entrega tudo em ordem. A busca lê normalmente, mas <b>só grava as notas emitidas dentro deste
-                  período</b> (deixe um dos campos vazio para não limitar aquele lado). Notas já gravadas não são apagadas. Se você <b>ampliar</b> o
-                  período para trás, use "Reler desde o início" para trazer as que foram descartadas antes.
+                  período</b> (deixe um dos campos vazio para não limitar aquele lado). Notas já gravadas não são apagadas. Para buscar notas que
+                  ficaram para trás, use <b>Recuperar notas antigas</b>, mais abaixo.
                 </p>
+                {situacao.periodo?.dataFim && (
+                  <p className="flex items-start gap-xs rounded-lg bg-amber-50 p-sm font-label-md text-label-md text-amber-900">
+                    <span className="material-symbols-outlined text-[16px]">warning</span>
+                    Com a data final preenchida, notas emitidas depois dela são descartadas, inclusive as que ainda vão chegar. Para a captura
+                    continuar, deixe o campo "até" vazio e salve.
+                  </p>
+                )}
                 {situacao.periodo && (situacao.periodo.dataInicio || situacao.periodo.dataFim) && (
                   <p className="font-label-md text-label-md text-tertiary">
                     Período em vigor: {situacao.periodo.dataInicio ? new Date(`${situacao.periodo.dataInicio}T00:00:00`).toLocaleDateString('pt-BR') : 'sem início'}
@@ -582,25 +611,6 @@ export function CertificadoPage() {
                   A SEFAZ só entrega as notas que ainda mantém disponíveis. Sem a ciência, chega apenas o resumo de cada nota; a ciência é um
                   evento fiscal que a contabilidade precisa autorizar.
                 </p>
-                <div className="flex flex-wrap items-center gap-xs">
-                  {confirmandoReinicio ? (
-                    <>
-                      <span className="font-label-md text-label-md text-on-surface-variant">
-                        Reler tudo na próxima busca? Use só em último caso: reler do zero pode causar bloqueio de 1 hora na SEFAZ. O intervalo de espera continua valendo.
-                      </span>
-                      <button type="button" onClick={reiniciarLeitura} className="rounded-full bg-primary px-md py-xs font-label-md text-label-md text-on-primary hover:opacity-90">
-                        Reiniciar
-                      </button>
-                      <button type="button" onClick={() => setConfirmandoReinicio(false)} className="rounded-full px-md py-xs font-label-md text-label-md text-on-surface-variant hover:bg-surface-container-high">
-                        Cancelar
-                      </button>
-                    </>
-                  ) : (
-                    <button type="button" onClick={() => setConfirmandoReinicio(true)} className="font-label-md text-label-md text-primary hover:underline">
-                      Reler desde o início
-                    </button>
-                  )}
-                </div>
                 {erroBusca && <p className="rounded-lg bg-error/5 p-sm font-label-md text-label-md text-error">{erroBusca}</p>}
                 {resultadoBusca && (
                   <div className="space-y-xs rounded-lg bg-surface-container-low p-sm">
@@ -657,6 +667,81 @@ export function CertificadoPage() {
                       </span>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            <div className="mb-lg overflow-hidden rounded-xl border border-outline-variant bg-surface-container-lowest shadow-level2">
+              <div className="border-b border-outline-variant p-lg">
+                <h3 className="font-title-md text-title-md text-on-surface">Recuperar notas antigas (até 90 dias)</h3>
+                <p className="font-label-md text-label-md text-on-surface-variant">
+                  A leitura normal só anda para a frente: a SEFAZ bloqueia quem tenta reler um trecho que já entregou. Para as notas que ficaram
+                  para trás, o sistema consulta a SEFAZ <b>uma nota por vez</b> (consulta por NSU), voltando do ponto atual até a data inicial do
+                  período (ou até 90 dias atrás), pulando as que já temos. São no máximo <b>12 consultas por hora por CNPJ</b> (a SEFAZ permite
+                  20), feitas pelo agendador a cada 15 minutos. As notas recuperadas chegam como resumo; para o XML completo, registre a Ciência
+                  em Notas de entrada.
+                </p>
+              </div>
+              {ehDiretor && (
+                <div className="flex flex-wrap items-center gap-sm border-b border-outline-variant p-lg">
+                  <button
+                    type="button"
+                    onClick={() => alterarRecuperacao('', true)}
+                    disabled={alterandoRecuperacao !== null || !situacao.configurado}
+                    className="flex items-center gap-xs rounded-full bg-primary px-lg py-sm font-label-md text-label-md text-on-primary hover:opacity-90 disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">history</span>
+                    {alterandoRecuperacao === 'todos' ? 'Ligando…' : 'Recuperar notas de todos os CNPJs'}
+                  </button>
+                  <span className="font-label-md text-label-md text-on-surface-variant">
+                    Data limite: {situacao.periodo?.dataInicio ? new Date(`${situacao.periodo.dataInicio}T00:00:00`).toLocaleDateString('pt-BR') : 'não definida (90 dias atrás)'}
+                  </span>
+                </div>
+              )}
+              {(situacao.recuperacao ?? []).length === 0 ? (
+                <p className="p-lg font-body-md text-body-md text-on-surface-variant">Nenhuma recuperação iniciada.</p>
+              ) : (
+                <div className="divide-y divide-outline-variant">
+                  {(situacao.recuperacao ?? []).map((r) => {
+                    const total = r.nsu_inicial ? Math.max(r.nsu_inicial - r.nsu_atual, 0) : 0
+                    return (
+                      <div key={r.cnpj} className="flex flex-wrap items-center justify-between gap-sm p-lg">
+                        <div className="min-w-0">
+                          <p className="font-body-md font-semibold text-body-md text-on-surface">{formataCnpj(r.cnpj)}</p>
+                          <p className="font-label-md text-label-md text-on-surface-variant">
+                            Até {r.data_limite ? new Date(`${r.data_limite}T00:00:00`).toLocaleDateString('pt-BR') : '—'} · NSU {r.nsu_atual} ({total} percorridos) ·{' '}
+                            {r.recuperadas} recuperada{r.recuperadas === 1 ? '' : 's'} · {r.puladas} já tínhamos · {r.consultas} consulta{r.consultas === 1 ? '' : 's'}
+                            {r.ativa && r.proxima ? ` · próxima a partir de ${dataHora(r.proxima)}` : ''}
+                          </p>
+                          {r.ultima_mensagem && (
+                            <p className="font-label-md text-label-md text-on-surface-variant">
+                              {r.ultimo_status ? `${r.ultimo_status}: ` : ''}
+                              {r.ultima_mensagem}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-sm">
+                          <span
+                            className={`rounded-full px-sm py-0.5 font-label-md text-label-md ${
+                              r.concluida_em ? 'bg-tertiary/10 text-tertiary' : r.ativa ? 'bg-primary/10 text-primary' : 'bg-surface-container-high text-on-surface-variant'
+                            }`}
+                          >
+                            {r.concluida_em ? 'Concluída' : r.ativa ? 'Em andamento' : 'Parada'}
+                          </span>
+                          {ehDiretor && (
+                            <button
+                              type="button"
+                              onClick={() => alterarRecuperacao(r.cnpj, !r.ativa)}
+                              disabled={alterandoRecuperacao !== null}
+                              className="rounded-full border border-outline-variant px-md py-xs font-label-md text-label-md text-on-surface-variant hover:bg-surface-container-high disabled:opacity-50"
+                            >
+                              {r.ativa ? 'Parar' : 'Recomeçar'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </div>

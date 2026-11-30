@@ -5,7 +5,7 @@
 //   POST    /api/dfe-certificado   { pfxBase64, senha } valida o .pfx, criptografa e guarda
 //   POST    /api/dfe-certificado   { acao: "consultar", ciencia?: boolean } busca as notas na SEFAZ agora
 //   POST    /api/dfe-certificado   { acao: "periodo", dataInicio, dataFim } define a janela de datas da captura
-//   POST    /api/dfe-certificado   { acao: "reiniciar" } volta a leitura da SEFAZ para o início (relê tudo na janela)
+//   POST    /api/dfe-certificado   { acao: "recuperar", cnpj?, ligar? } liga/desliga a recuperação de notas antigas (consNSU)
 //   GET     /api/dfe-certificado?recurso=notas&de=&ate=&q=&situacao=&xml=sim|nao&limit=&offset=   lista as notas capturadas
 //   GET     /api/dfe-certificado?recurso=xml&chave=<44 dígitos>     baixa o XML de uma nota
 //   GET     /api/dfe-certificado?recurso=zip&de=&ate=&q=&situacao=  baixa os XMLs do filtro em um .zip
@@ -199,16 +199,55 @@ async function executar(req: VercelRequest, res: VercelResponse) {
       res.status(200).json({ ok: true, periodo: { dataInicio: inicio, dataFim: fim } })
       return
     }
-    if (corpo.acao === 'reiniciar') {
-      // Volta o ponteiro (NSU) de cada CNPJ para o começo: a próxima busca relê tudo que a SEFAZ ainda mantém e
-      // grava o que cai na janela de datas. Notas já gravadas não duplicam (chave única). NÃO libera o intervalo
-      // de espera da SEFAZ (proxima_consulta continua valendo): reler antes da hora causaria bloqueio.
-      const { error } = await supabase
-        .from('dfe_controle')
-        .update({ ult_nsu: '000000000000000', max_nsu: null, erros_seguidos: 0 })
-        .neq('cnpj', '')
-      if (error) throw new Error(`Erro ao reiniciar a leitura: ${error.message}`)
-      res.status(200).json({ ok: true })
+    if (corpo.acao === 'recuperar') {
+      // Liga ou desliga a recuperação de notas antigas (consulta de NSU específico, até 90 dias) de um CNPJ ou de todos.
+      // Começa no ponto atual da leitura normal e volta até a data limite (a data inicial do período ou 90 dias atrás).
+      const ligar = (corpo as { ligar?: unknown }).ligar !== false
+      const so = typeof corpo.cnpj === 'string' ? soDigitos(corpo.cnpj) : ''
+      const alvos = await cnpjsParaConsultar(supabase, so)
+      if (alvos.length === 0) {
+        res.status(400).json({ erro: 'Nenhum CNPJ para recuperar.' })
+        return
+      }
+      const janela = await carregarJanela(supabase)
+      const noventaDias = new Date(Date.now() - 89 * 86_400_000).toISOString().slice(0, 10)
+      const dataLimite = janela.inicio && janela.inicio > noventaDias ? janela.inicio : noventaDias
+      for (const alvo of alvos) {
+        if (!ligar) {
+          const { error } = await supabase.from('dfe_recuperacao').update({ ativa: false, ultima_mensagem: 'Parada pelo usuário.' }).eq('cnpj', alvo.cnpj)
+          if (error) throw new Error(error.message)
+          continue
+        }
+        const { data: controle } = await supabase.from('dfe_controle').select('ult_nsu').eq('cnpj', alvo.cnpj).maybeSingle()
+        const inicio = Number(controle?.ult_nsu ?? 0)
+        if (!inicio) continue // ainda não houve leitura normal deste CNPJ: não há de onde voltar
+        const { error } = await supabase.from('dfe_recuperacao').upsert(
+          {
+            cnpj: alvo.cnpj,
+            ativa: true,
+            nsu_atual: inicio,
+            nsu_inicial: inicio,
+            data_limite: dataLimite,
+            recuperadas: 0,
+            puladas: 0,
+            consultas: 0,
+            antigas_seguidas: 0,
+            hora_inicio: null,
+            consultas_na_hora: 0,
+            proxima: null,
+            ultimo_status: null,
+            ultima_mensagem: 'Aguardando o agendador.',
+            erros_seguidos: 0,
+            iniciada_em: new Date().toISOString(),
+            concluida_em: null,
+          },
+          { onConflict: 'cnpj' }
+        )
+        if (error) {
+          throw new Error(/does not exist|schema cache/i.test(error.message) ? 'Rode a migration 0104 no Supabase antes de recuperar.' : error.message)
+        }
+      }
+      res.status(200).json({ ok: true, dataLimite })
       return
     }
     if (corpo.acao === 'consultar' || corpo.acao === 'consultar_nfse') {
@@ -521,6 +560,10 @@ async function executar(req: VercelRequest, res: VercelResponse) {
     supabase.from('nfse_documentos').select('chave', { count: 'exact', head: true }).eq('papel', 'emitida'),
     supabase.from('nfse_documentos').select('capturado_em').order('capturado_em', { ascending: false }).limit(1),
   ])
+  const { data: recuperacao } = await supabase
+    .from('dfe_recuperacao')
+    .select('cnpj, ativa, nsu_atual, nsu_inicial, data_limite, recuperadas, puladas, consultas, proxima, ultimo_status, ultima_mensagem, iniciada_em, concluida_em')
+    .order('cnpj')
   const periodo = await carregarJanela(supabase)
   let cnpjsConsulta: { cnpj: string; nome: string | null }[] = []
   try {
@@ -535,6 +578,7 @@ async function executar(req: VercelRequest, res: VercelResponse) {
     origem,
     certificado,
     certificados,
+    recuperacao: recuperacao ?? [],
     nfse: {
       cnpjs: (controleNfse ?? []).map((c: Record<string, unknown>) => ({
         cnpj: c.cnpj,

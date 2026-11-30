@@ -59,7 +59,7 @@ O cálculo foi conferido com a planilha: bate nos trimestres em que ela está pr
 ## Quem acessa
 
 - **Diretor**: tudo, pelo menu dele.
-- **Contabilidade** (conta `contabilidade@mcistore.com.br`): entra direto no painel `/contabilidade`, com atalhos para **IRPJ e CSLL**, **Impostômetro**, **NFS-e**, **Certificado digital** e **Notas de entrada**. Pode digitar valores, ajustar parâmetros, guardar fechamentos, ajustar regras de CFOP, exportar para Excel, baixar os XMLs das notas capturadas, **ver os certificados e enviar certificados** (de uma filial ou o renovado). **Não** vê faturamento, comissões nem financeiro, e não pode remover certificado, buscar notas na SEFAZ ou no Sistema Nacional, mudar o período, reler nem registrar a Ciência da Operação (isso continua só com o diretor).
+- **Contabilidade** (conta `contabilidade@mcistore.com.br`): entra direto no painel `/contabilidade`, com atalhos para **IRPJ e CSLL**, **Impostômetro**, **NFS-e**, **Certificado digital** e **Notas de entrada**. Pode digitar valores, ajustar parâmetros, guardar fechamentos, ajustar regras de CFOP, exportar para Excel, baixar os XMLs das notas capturadas, **ver os certificados e enviar certificados** (de uma filial ou o renovado). **Não** vê faturamento, comissões nem financeiro, e não pode remover certificado, buscar notas na SEFAZ ou no Sistema Nacional, mudar o período, ligar a recuperação de notas antigas nem registrar a Ciência da Operação (isso continua só com o diretor).
 
 ### Como ativar a conta da contabilidade
 

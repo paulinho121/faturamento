@@ -5,6 +5,7 @@
 //   ?ciencia=1|0                            liga/desliga o registro da "Ciência da Operação" nesta chamada
 //   ?diagnostico=1                          só valida o certificado e lista os CNPJs (não consulta a SEFAZ)
 //   ?fonte=nfse                             em vez da SEFAZ, lê as NFS-e do Sistema Nacional (ADN, adn.nfse.gov.br)
+//   (sempre, depois da leitura normal)      avança a recuperação de notas antigas (consNSU), se estiver ligada
 //
 // Chamada por agendador (pg_cron + pg_net) com o header x-sync-secret. Guia: docs/CAPTURA_NFE_ENTRADA.md.
 // Certificados A1 vêm da tela (tabela dfe_certificados, um por CNPJ, criptografados) ou, se não houver, das variáveis
@@ -253,6 +254,18 @@ function envelopeDistribuicao(cnpj: string, ultNsu: string, tpAmb: number, cUF: 
   const msg =
     `<distDFeInt xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01"><tpAmb>${tpAmb}</tpAmb><cUFAutor>${cUF}</cUFAutor>` +
     `<CNPJ>${cnpj}</CNPJ><distNSU><ultNSU>${ultNsu}</ultNSU></distNSU></distDFeInt>`
+  return (
+    `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="${NS_SOAP}"><soap12:Body>` +
+    `<nfeDistDFeInteresse xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe"><nfeDadosMsg>${msg}</nfeDadosMsg></nfeDistDFeInteresse>` +
+    `</soap12:Body></soap12:Envelope>`
+  )
+}
+
+// Consulta de UM NSU específico: serve para recuperar notas que ficaram para trás (até 90 dias); limite de 20 por hora.
+function envelopeConsNsu(cnpj: string, nsu: string, tpAmb: number, cUF: string): string {
+  const msg =
+    `<distDFeInt xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01"><tpAmb>${tpAmb}</tpAmb><cUFAutor>${cUF}</cUFAutor>` +
+    `<CNPJ>${cnpj}</CNPJ><consNSU><NSU>${nsu}</NSU></consNSU></distDFeInt>`
   return (
     `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="${NS_SOAP}"><soap12:Body>` +
     `<nfeDistDFeInteresse xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe"><nfeDadosMsg>${msg}</nfeDadosMsg></nfeDistDFeInteresse>` +
@@ -692,7 +705,13 @@ async function executar(req: VercelRequest, res: VercelResponse) {
   }
   const ciencia = req.query.ciencia === '1' ? true : req.query.ciencia === '0' ? false : process.env.DFE_CIENCIA_AUTOMATICA === '1'
   const resultado = await capturarNotas(supabase, certificados, alvos, ciencia)
-  res.status(resultado.ok ? 200 : 502).json(resultado)
+  let recuperacao: ResumoRecuperacao[] = []
+  try {
+    recuperacao = await recuperarHistorico(supabase, certificados, alvos, Date.now() + 10_000)
+  } catch (e) {
+    recuperacao = [{ cnpj: '-', consultas: 0, recuperadas: 0, puladas: 0, situacao: `erro: ${descreverErro(e)}` }]
+  }
+  res.status(resultado.ok ? 200 : 502).json({ ...resultado, recuperacao })
 }
 
 // Código IBGE de cada UF (cUFAutor da consulta: a UF do cadastro do CNPJ).
@@ -1040,4 +1059,182 @@ export async function capturarNfse(supabase: SupabaseClient, certificados: Certi
     resultados.push(await consultarNfseCnpj(supabase, alvo.cnpj, escolhido.cert, fim))
   }
   return { ok: resultados.every((r) => !r.situacao.startsWith('erro')), cnpjs: resultados }
+}
+
+
+// ======================================================================================================
+// Recuperação de notas antigas (consNSU): volta NSU por NSU a partir do ponto atual da leitura, pulando os que já
+// temos, até passar da data limite. No máximo RECUPERACAO_POR_HORA consultas por hora por CNPJ (a SEFAZ permite 20)
+// e RECUPERACAO_POR_RODADA por chamada (o agendador roda a cada 15 min). 656 = para e espera 70 min.
+// ======================================================================================================
+
+const RECUPERACAO_POR_HORA = 12
+const RECUPERACAO_POR_RODADA = 3
+const RECUPERACAO_ANTIGAS_PARA_PARAR = 15 // notas seguidas mais antigas que a data limite: chegou ao fim
+
+export interface ResumoRecuperacao {
+  cnpj: string
+  consultas: number
+  recuperadas: number
+  puladas: number
+  nsuAtual?: number
+  situacao: string
+}
+
+async function nsusQueJaTemos(supabase: SupabaseClient, cnpj: string): Promise<Set<number>> {
+  const nsus = new Set<number>()
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await supabase.from('nfe_entrada').select('nsu').eq('cnpj_destinatario', cnpj).not('nsu', 'is', null).order('chave').range(de, de + 999)
+    if (error) throw new Error(`ler NSUs já gravados: ${error.message}`)
+    for (const l of (data ?? []) as { nsu: string | null }[]) if (l.nsu) nsus.add(Number(l.nsu))
+    if (!data || data.length < 1000) return nsus
+  }
+}
+
+async function recuperarCnpj(supabase: SupabaseClient, alvo: Alvo, cert: Certificado, fim: number): Promise<ResumoRecuperacao> {
+  const cnpj = alvo.cnpj
+  const resumo: ResumoRecuperacao = { cnpj, consultas: 0, recuperadas: 0, puladas: 0, situacao: '' }
+  const agora = new Date()
+  // Reserva atômica: uma execução por vez e nunca antes da hora liberada.
+  const { data: reservada, error: erroReserva } = await supabase
+    .from('dfe_recuperacao')
+    .update({ proxima: new Date(agora.getTime() + 3 * 60_000).toISOString() })
+    .eq('cnpj', cnpj)
+    .eq('ativa', true)
+    .or(`proxima.is.null,proxima.lte.${agora.toISOString()}`)
+    .select('*')
+  if (erroReserva) throw new Error(`reservar recuperação: ${erroReserva.message}`)
+  const rec = ((reservada ?? []) as Record<string, unknown>[])[0]
+  if (!rec) {
+    resumo.situacao = 'aguardando (limite por hora, bloqueio ou outra execução)'
+    return resumo
+  }
+
+  let nsu = Number(rec.nsu_atual ?? 0)
+  let horaInicio = rec.hora_inicio ? new Date(String(rec.hora_inicio)).getTime() : 0
+  let naHora = Number(rec.consultas_na_hora ?? 0)
+  if (!horaInicio || agora.getTime() - horaInicio >= 60 * 60_000) {
+    horaInicio = agora.getTime()
+    naHora = 0
+  }
+  let antigas = Number(rec.antigas_seguidas ?? 0)
+  const limite = rec.data_limite ? String(rec.data_limite) : null
+  const janela: Janela = { inicio: limite, fim: null }
+  const contagem: Contagem = { resumos: 0, completas: 0, eventos: 0, ignoradas: 0 }
+  const jaTemos = await nsusQueJaTemos(supabase, cnpj)
+  const { tpAmb, urls } = ambiente()
+  let proxima: Date | null = null
+  let status = String(rec.ultimo_status ?? '')
+  let mensagem = ''
+  let erro = false
+  let concluida = false
+
+  try {
+    let consultasNestaRodada = 0
+    while (nsu >= 1 && Date.now() < fim - 4000) {
+      if (jaTemos.has(nsu)) {
+        resumo.puladas++
+        nsu--
+        continue
+      }
+      if (naHora >= RECUPERACAO_POR_HORA) {
+        proxima = new Date(horaInicio + 61 * 60_000)
+        break
+      }
+      if (consultasNestaRodada >= RECUPERACAO_POR_RODADA) break
+      if (consultasNestaRodada > 0) await pausa(1500)
+      const resposta = await postarSoap(urls.distribuicao, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse', envelopeConsNsu(cnpj, nsuFmt(String(nsu)), tpAmb, alvo.uf), cert)
+      const ret = lerRetornoDistribuicao(resposta)
+      consultasNestaRodada++
+      naHora++
+      resumo.consultas++
+      status = ret.cStat
+      mensagem = ret.motivo
+      if (ret.cStat === '138') {
+        for (const doc of ret.docs) {
+          const antes = contagem.resumos + contagem.completas + contagem.eventos
+          await gravarDocumento(supabase, cnpj, doc, contagem, janela)
+          if (contagem.resumos + contagem.completas + contagem.eventos > antes) resumo.recuperadas++
+          // Só nota (resumo ou completa) diz a data; evento não conta para o fim.
+          const dhEmi = /^(resnfe|procnfe)/i.test(doc.schema) ? tag(doc.xml, 'dhEmi') : null
+          if (dhEmi && limite) antigas = dhEmi.slice(0, 10) < limite ? antigas + 1 : 0
+        }
+        nsu--
+        if (antigas >= RECUPERACAO_ANTIGAS_PARA_PARAR) {
+          concluida = true
+          break
+        }
+        continue
+      }
+      if (ret.cStat === '137') {
+        // NSU sem documento para este CNPJ: segue para o anterior.
+        nsu--
+        continue
+      }
+      if (ret.cStat === '656') {
+        proxima = new Date(Date.now() + 70 * 60_000)
+        erro = true
+        break
+      }
+      // Fora do prazo de 90 dias ou NSU inexistente: não há mais o que recuperar para trás.
+      if (/fora de prazo|n[ãa]o est[áa] mais dispon|prazo|inexistente/i.test(ret.motivo) || ret.cStat === '632') {
+        concluida = true
+        break
+      }
+      erro = true
+      proxima = new Date(Date.now() + 30 * 60_000)
+      break
+    }
+    if (nsu < 1) concluida = true
+  } catch (e) {
+    erro = true
+    status = 'erro'
+    mensagem = descreverErro(e)
+    proxima = new Date(Date.now() + 30 * 60_000)
+  }
+
+  const errosSeguidos = erro ? Number(rec.erros_seguidos ?? 0) + 1 : 0
+  const desligar = concluida || errosSeguidos >= 5
+  await supabase
+    .from('dfe_recuperacao')
+    .update({
+      ativa: !desligar,
+      nsu_atual: Math.max(nsu, 0),
+      recuperadas: Number(rec.recuperadas ?? 0) + resumo.recuperadas,
+      puladas: Number(rec.puladas ?? 0) + resumo.puladas,
+      consultas: Number(rec.consultas ?? 0) + resumo.consultas,
+      antigas_seguidas: antigas,
+      hora_inicio: new Date(horaInicio).toISOString(),
+      consultas_na_hora: naHora,
+      proxima: proxima ? proxima.toISOString() : null,
+      ultimo_status: status || null,
+      ultima_mensagem: (concluida ? 'Recuperação concluída.' : errosSeguidos >= 5 ? `Parada após 5 erros seguidos: ${mensagem}` : mensagem).slice(0, 300) || null,
+      erros_seguidos: errosSeguidos,
+      concluida_em: concluida ? new Date().toISOString() : null,
+    })
+    .eq('cnpj', cnpj)
+  resumo.nsuAtual = nsu
+  resumo.situacao = concluida ? 'concluída' : erro ? `erro: ${status} ${mensagem}`.trim() : `em andamento (NSU ${nsu})`
+  return resumo
+}
+
+// Avança a recuperação dos CNPJs que estão com ela ligada (chamada pelo agendador depois da leitura normal).
+export async function recuperarHistorico(supabase: SupabaseClient, certificados: CertificadoGuardado[], alvos: Alvo[], fim: number): Promise<ResumoRecuperacao[]> {
+  const { data, error } = await supabase.from('dfe_recuperacao').select('cnpj').eq('ativa', true)
+  if (error) {
+    if (/does not exist|schema cache/i.test(error.message)) return [] // migration 0104 ainda não rodou
+    throw new Error(`ler recuperação: ${error.message}`)
+  }
+  const ativos = new Set(((data ?? []) as { cnpj: string }[]).map((r) => r.cnpj))
+  const resultados: ResumoRecuperacao[] = []
+  for (const alvo of alvos.filter((a) => ativos.has(a.cnpj))) {
+    if (Date.now() > fim - 4000) break
+    const escolhido = certificadoPara(certificados, alvo.cnpj)
+    if (!escolhido || escolhido.cert.validoAte.getTime() < Date.now()) {
+      resultados.push({ cnpj: alvo.cnpj, consultas: 0, recuperadas: 0, puladas: 0, situacao: 'sem certificado válido' })
+      continue
+    }
+    resultados.push(await recuperarCnpj(supabase, alvo, escolhido.cert, fim))
+  }
+  return resultados
 }
