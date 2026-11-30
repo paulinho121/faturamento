@@ -12,6 +12,10 @@ if (!isSupabaseConfigured) {
   )
 }
 
+// Endereço com que o app abriu, guardado antes de o Supabase ler e limpar o hash dos links de e-mail
+// (convite / recuperação de senha). Serve para mostrar o motivo quando o link vem vencido ou já usado.
+export const urlInicial = typeof window !== 'undefined' ? window.location.href : ''
+
 export const supabase = createClient(
   url || 'https://placeholder.supabase.co',
   anonKey || 'placeholder-anon-key'

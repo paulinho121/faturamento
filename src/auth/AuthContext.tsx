@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabaseClient'
 import type { Profile } from '../types/domain'
@@ -17,6 +18,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [loading, setLoading] = useState(true)
+  const navigate = useNavigate()
 
   useEffect(() => {
     let mounted = true
@@ -27,7 +29,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!data.session) setLoading(false)
     })
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, newSession) => {
+      // Link de "Esqueci minha senha": mesmo que o Supabase devolva a pessoa para outra página (ex.: a inicial,
+      // quando o endereço de retorno não está liberado no painel), ela vai direto criar a senha nova.
+      if (event === 'PASSWORD_RECOVERY' && window.location.pathname !== '/definir-senha') {
+        navigate('/definir-senha?recuperacao=1', { replace: true })
+      }
       setSession(newSession)
       if (!newSession) {
         setProfile(null)

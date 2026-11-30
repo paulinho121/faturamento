@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { supabase } from '../lib/supabaseClient'
 import { roleHome } from '../lib/roleHome'
+import { traduzirErroSenha } from '../lib/senha'
 
 export function LoginPage() {
   const { session, profile, loading, signIn, signOut } = useAuth()
@@ -12,7 +13,9 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
-  const [mode, setMode] = useState<'login' | 'forgot'>('login')
+  const [mode, setMode] = useState<'login' | 'forgot'>(() =>
+    new URLSearchParams(window.location.search).has('esqueci') ? 'forgot' : 'login'
+  )
   const [forgotSent, setForgotSent] = useState(false)
 
   if (!loading && session && profile) {
@@ -64,7 +67,7 @@ export function LoginPage() {
     })
     setSubmitting(false)
     if (error) {
-      setError('Não foi possível enviar o e-mail: ' + error.message)
+      setError('Não foi possível enviar o e-mail: ' + traduzirErroSenha(error.message))
       return
     }
     setForgotSent(true)
@@ -152,6 +155,10 @@ export function LoginPage() {
                 <span className="material-symbols-outlined text-tertiary text-[32px]">mark_email_read</span>
                 <p className="mt-sm font-body-md text-body-md text-on-surface">
                   Se esse e-mail estiver cadastrado, enviamos um link para criar uma nova senha.
+                </p>
+                <p className="mt-sm font-label-md text-label-md text-on-surface-variant">
+                  O link vale por pouco tempo e só uma vez. Não chegou? Confira o spam ou lixo eletrônico. Se pedir de
+                  novo, use sempre o e-mail mais recente.
                 </p>
               </div>
             ) : (

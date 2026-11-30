@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
 import { useAuth } from '../../auth/AuthContext'
 import { PullToRefresh } from '../ui/PullToRefresh'
 import { isEmbedded } from '../../lib/embed'
+import { AlterarSenhaModal } from '../auth/AlterarSenhaModal'
 
 interface NavItem {
   to: string
@@ -24,8 +25,11 @@ export function AppShell({
   children: ReactNode
   onRefresh?: () => Promise<void> | void
 }) {
-  const { profile, signOut } = useAuth()
+  const { profile, session, signOut } = useAuth()
   const embedded = isEmbedded()
+  const [trocandoSenha, setTrocandoSenha] = useState(false)
+  // A conta da TV é compartilhada (abre por link): não troca senha por aqui.
+  const podeTrocarSenha = !!session?.user.email && profile?.role !== 'tv'
 
   return (
     <div className={`min-h-screen bg-background text-on-background ${embedded ? 'pb-28' : 'pb-32'}`}>
@@ -49,6 +53,17 @@ export function AppShell({
           <span className="hidden font-label-md text-label-md text-on-surface-variant md:inline">
             {profile?.full_name ?? profile?.role}
           </span>
+          {podeTrocarSenha && (
+            <button
+              type="button"
+              onClick={() => setTrocandoSenha(true)}
+              className="rounded-full p-2 text-on-secondary-container transition-colors hover:bg-surface-container-low"
+              title="Trocar senha"
+              aria-label="Trocar senha"
+            >
+              <span className="material-symbols-outlined">key</span>
+            </button>
+          )}
           <button
             onClick={() => signOut()}
             className="rounded-full p-2 text-on-secondary-container transition-colors hover:bg-surface-container-low"
@@ -58,6 +73,8 @@ export function AppShell({
           </button>
         </div>
       </nav>
+
+      {trocandoSenha && session?.user.email && <AlterarSenhaModal email={session.user.email} onClose={() => setTrocandoSenha(false)} />}
 
       <main className="px-margin-mobile mt-lg md:px-margin-desktop">
         {onRefresh ? <PullToRefresh onRefresh={onRefresh}>{children}</PullToRefresh> : children}
