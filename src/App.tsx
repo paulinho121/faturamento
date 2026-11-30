@@ -28,6 +28,7 @@ import { ImpostometroPage } from './routes/diretor/ImpostometroPage'
 import { ApuracaoIrpjPage } from './routes/diretor/ApuracaoIrpjPage'
 import { ContabilidadePage } from './routes/contabilidade/ContabilidadePage'
 import { NotasServicoPage } from './routes/diretor/NotasServicoPage'
+import { DevolucoesPage } from './routes/DevolucoesPage'
 import { roleHome } from './lib/roleHome'
 import { TvPage } from './routes/tv/TvPage'
 import { TvAcessoPage } from './routes/tv/TvAcessoPage'
@@ -102,6 +103,14 @@ export default function App() {
             element={
               <RequireRole role={['diretor', 'contabilidade']}>
                 <NotasEntradaPage />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="/devolucoes"
+            element={
+              <RequireRole role={['faturista', 'financeiro', 'diretor', 'contabilidade']}>
+                <DevolucoesPage />
               </RequireRole>
             }
           />

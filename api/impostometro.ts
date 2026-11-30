@@ -193,6 +193,25 @@ async function processarPendentes(supabase: SupabaseClient, limite: number, fim:
     return !feita || Number(feita.versao ?? 1) < VERSAO_ATUAL
   })
 
+  // --- devoluções emitidas pelo cliente e anexadas na tela Devoluções (XML que não veio pela SEFAZ)
+  let devolucoesCliente: Linha[] = []
+  {
+    const { data, error } = await supabase
+      .from('devolucoes_venda')
+      .select('chave, data_emissao, numero, serie, cliente_nome, cliente_doc, valor')
+      .eq('origem', 'cliente')
+      .not('chave', 'is', null)
+      .not('xml', 'is', null)
+      .limit(2000)
+    if (!error) devolucoesCliente = (data ?? []) as Linha[]
+  }
+  const chavesSefaz = new Set(entradas.map((n) => n.chave as string))
+  const pendentesDevolucao = devolucoesCliente.filter((n) => {
+    if (chavesSefaz.has(n.chave as string)) return false // o mesmo XML já vem da captura da SEFAZ
+    const feita = mapaEntrada.get(n.chave as string)
+    return !feita || Number(feita.versao ?? 1) < VERSAO_ATUAL
+  })
+
   let feitas = 0
   for (const n of pendentesSaida) {
     if (feitas >= limite || Date.now() > fim) break
@@ -222,7 +241,21 @@ async function processarPendentes(supabase: SupabaseClient, limite: number, fim:
     }
     feitas++
   }
-  return Math.max(pendentesSaida.length + pendentesEntrada.length - feitas, 0)
+  for (const n of pendentesDevolucao) {
+    if (feitas >= limite || Date.now() > fim) break
+    const { data } = await supabase.from('devolucoes_venda').select('xml').eq('chave', n.chave).maybeSingle()
+    if (data?.xml) {
+      await gravarNota(supabase, 'entrada', n.chave as string, diaBr(String(n.data_emissao)), false, data.xml as string, {
+        numero: (n.numero as string | null) ?? null,
+        serie: (n.serie as string | null) ?? null,
+        participante: (n.cliente_nome as string | null) ?? null,
+        participanteCnpj: soDigitos(n.cliente_doc) || null,
+        valorNf: Number(n.valor ?? 0),
+      })
+    }
+    feitas++
+  }
+  return Math.max(pendentesSaida.length + pendentesEntrada.length + pendentesDevolucao.length - feitas, 0)
 }
 
 // ---------- apuração do filtro ----------

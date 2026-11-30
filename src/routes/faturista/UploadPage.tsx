@@ -5,6 +5,7 @@ import { Modal } from '../../components/ui/Modal'
 import { Skeleton } from '../../components/ui/Skeleton'
 import { NFeParseError, parseNFeXml } from '../../lib/nfeParser'
 import { bestMatch, matchFilialByCnpj } from '../../lib/match'
+import { cfopsDoXml, ehDevolucaoPropria, nomeTipoDevolucao, referenciasDoXml } from '../../lib/devolucao'
 import { useLookups } from '../../hooks/useLookups'
 import { useAuth } from '../../auth/AuthContext'
 import { supabase } from '../../lib/supabaseClient'
@@ -214,9 +215,16 @@ export function UploadPage() {
       // natOp é texto livre e nem sempre bate com nossas categorias — quando não
       // encontra nada, usa tpNF (campo padronizado da NFe: 1 = saída) como último recurso.
       // Transferência interna detectada pelo CNPJ tem prioridade sobre os dois.
+      // Nota de entrada da devolução emitida pela empresa (CFOP 1202, 2202…): o CFOP decide, não a natureza da operação.
+      const devolucaoPropria = !isTransferenciaInterna && ehDevolucaoPropria(cfopsDoXml(text))
       const tipoOperacao = isTransferenciaInterna
         ? (tiposOperacao.find((t) => t.toUpperCase().includes('TRANSFER')) ?? 'Transferência')
-        : (bestMatch(parsed.naturezaOperacao, tiposOperacao) ?? (parsed.tpNF === '1' ? 'Saída' : ''))
+        : devolucaoPropria
+          ? nomeTipoDevolucao(tiposOperacao)
+          : (bestMatch(parsed.naturezaOperacao, tiposOperacao) ?? (parsed.tpNF === '1' ? 'Saída' : ''))
+      if (devolucaoPropria) {
+        push('info', 'CFOP de devolução de venda: tipo "Devolução de Venda" (não conta no faturamento). Ela aparece na tela Devoluções.')
+      }
 
       if (isTransferenciaInterna) {
         push('info', `Transferência interna detectada para ${matchedFilialDestino?.nome} — não conta como faturamento.`)
@@ -360,6 +368,32 @@ export function UploadPage() {
         push('error', `Erro ao salvar: ${error.message}`)
       }
       return
+    }
+
+    // Devolução de venda emitida pela empresa: registra em Devoluções, já vinculada à nota de venda quando o XML a referencia.
+    if (novaInvoice?.id && form.tipoOperacao.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase() === 'DEVOLUCAO DE VENDA') {
+      const referencias = xmlRaw ? referenciasDoXml(xmlRaw) : []
+      let vendaId: string | null = null
+      if (referencias.length > 0) {
+        const { data: venda } = await supabase.from('invoices').select('id').in('xml_chave_acesso', referencias).eq('excluida', false).limit(1)
+        vendaId = (venda as { id: string }[] | null)?.[0]?.id ?? null
+      }
+      const { error: erroDevolucao } = await supabase.from('devolucoes_venda').insert({
+        chave: chaveAcesso && /^\d{44}$/.test(chaveAcesso) ? chaveAcesso : null,
+        origem: 'empresa',
+        numero: form.numeroNf,
+        data_emissao: form.dataEmissao,
+        cliente_nome: form.cliente,
+        valor: form.valor,
+        ipi: form.valorIpi,
+        referencias,
+        invoice_id: vendaId,
+        devolucao_invoice_id: novaInvoice.id,
+        vinculado_em: vendaId ? new Date().toISOString() : null,
+        created_by: session.user.id,
+      })
+      if (erroDevolucao) console.error('Falha ao registrar a devolução:', erroDevolucao.message)
+      else if (!vendaId) push('info', 'Devolução registrada. Vincule a nota de venda na tela Devoluções.')
     }
 
     if (capturaEmRevisao) {

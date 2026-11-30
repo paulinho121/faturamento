@@ -9,6 +9,7 @@ export function contabilidadeNavItems() {
     { to: '/dashboard/impostometro', icon: 'account_balance', label: 'Impostômetro' },
     { to: '/dashboard/notas-entrada', icon: 'inbox', label: 'Notas entrada' },
     { to: '/dashboard/nfse', icon: 'receipt_long', label: 'NFS-e' },
+    { to: '/devolucoes', icon: 'assignment_return', label: 'Devoluções' },
     { to: '/dashboard/certificado', icon: 'verified_user', label: 'Certificado' },
   ]
 }
@@ -29,6 +30,7 @@ export function diretorNavItems(profile: Profile | null, pedidosPendentes = 0, o
     { to: '/dashboard/apuracao-irpj', icon: 'request_quote', label: 'IRPJ e CSLL' },
     { to: '/dashboard/notas-entrada', icon: 'inbox', label: 'Notas entrada' },
     { to: '/dashboard/nfse', icon: 'receipt_long', label: 'NFS-e' },
+    { to: '/devolucoes', icon: 'assignment_return', label: 'Devoluções' },
     { to: '/dashboard/certificado', icon: 'verified_user', label: 'Certificado' },
     { to: '/logistica/entregas', icon: 'package_2', label: 'Logística' },
     // Local exclusivo de quem pode orientar o faturista (hoje só a Bianca) —

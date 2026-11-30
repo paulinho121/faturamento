@@ -7,5 +7,6 @@ export function financeiroNavItems(profile: Profile | null, pedidosParaAprovar =
     { to: '/financeiro/conciliacao', icon: 'account_balance', label: 'Conciliação' },
     { to: '/financeiro/pedidos', icon: 'note_add', label: 'Pedidos', badge: pedidosParaAprovar },
     { to: '/financeiro/demos', icon: 'timer', label: 'Demos' },
+    { to: '/devolucoes', icon: 'assignment_return', label: 'Devoluções' },
   ]
 }
