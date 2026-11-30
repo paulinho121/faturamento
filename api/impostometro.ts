@@ -701,6 +701,27 @@ async function dadosIrpj(supabase: SupabaseClient, ano: number, trimestre: numbe
     }
   }
 
+  // NFS-e emitidas no Sistema Nacional (capturadas do ADN): total por mês, só para comparar com a linha de serviços.
+  // Vale a competência da nota (na falta dela, a data de emissão). Sem a migration 0103 a lista fica vazia.
+  const nfseEmitidas: Record<number, number> = {}
+  {
+    const { data: nfses, error: erroNfse } = await supabase
+      .from('nfse_documentos')
+      .select('valor_servico, competencia, data_emissao')
+      .eq('papel', 'emitida')
+      .eq('situacao', 'autorizada')
+      .gte('data_emissao', `${de}T00:00:00-03:00`)
+      .lte('data_emissao', `${ate}T23:59:59-03:00`)
+      .limit(5000)
+    if (!erroNfse) {
+      for (const n of (nfses ?? []) as Linha[]) {
+        const ref = String(n.competencia ?? n.data_emissao ?? '')
+        const mes = mesDe(ref)
+        if (meses.includes(mes)) nfseEmitidas[mes] = arredonda2((nfseEmitidas[mes] ?? 0) + Number(n.valor_servico ?? 0))
+      }
+    }
+  }
+
   // Receitas financeiras: juros recebidos de clientes nos títulos pagos no mês.
   const titulos = await lerTudo<Linha>((a, b) =>
     supabase
@@ -740,6 +761,7 @@ async function dadosIrpj(supabase: SupabaseClient, ano: number, trimestre: numbe
     cfopsMercadoria,
     cfopsDevolucao,
     devolucoes: devolucoesLista,
+    nfseEmitidas,
     parametrosPadrao: !parametrosLinha,
     divergencias: divergencias.sort((x, y) => String(x.data).localeCompare(String(y.data))),
     duplicadas,

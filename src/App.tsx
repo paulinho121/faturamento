@@ -27,6 +27,7 @@ import { NotasEntradaPage } from './routes/diretor/NotasEntradaPage'
 import { ImpostometroPage } from './routes/diretor/ImpostometroPage'
 import { ApuracaoIrpjPage } from './routes/diretor/ApuracaoIrpjPage'
 import { ContabilidadePage } from './routes/contabilidade/ContabilidadePage'
+import { NotasServicoPage } from './routes/diretor/NotasServicoPage'
 import { roleHome } from './lib/roleHome'
 import { TvPage } from './routes/tv/TvPage'
 import { TvAcessoPage } from './routes/tv/TvAcessoPage'
@@ -101,6 +102,14 @@ export default function App() {
             element={
               <RequireRole role={['diretor', 'contabilidade']}>
                 <NotasEntradaPage />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="/dashboard/nfse"
+            element={
+              <RequireRole role={['diretor', 'contabilidade']}>
+                <NotasServicoPage />
               </RequireRole>
             }
           />

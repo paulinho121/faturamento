@@ -17,6 +17,12 @@ const ATALHOS = [
     texto: 'ICMS e IPI (débito e crédito), PIS/COFINS estimados e CBS/IBS informativos, com filtros, totais por nota e exportação para Excel.',
   },
   {
+    to: '/dashboard/nfse',
+    icon: 'receipt_long',
+    titulo: 'NFS-e',
+    texto: 'Notas fiscais de serviço do Sistema Nacional, emitidas e recebidas: busque, confira e baixe os XMLs.',
+  },
+  {
     to: '/dashboard/notas-entrada',
     icon: 'inbox',
     titulo: 'Notas de entrada',
@@ -31,7 +37,7 @@ export function ContabilidadePage() {
       <p className="mb-lg font-body-md text-body-md text-on-surface-variant">
         Olá{profile?.full_name ? `, ${profile.full_name}` : ''}. Estas são as telas fiscais da empresa, atualizadas em tempo real a partir das notas e dos XMLs.
       </p>
-      <div className="grid grid-cols-1 gap-md md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-md md:grid-cols-2 xl:grid-cols-4">
         {ATALHOS.map((a) => (
           <Link
             key={a.to}

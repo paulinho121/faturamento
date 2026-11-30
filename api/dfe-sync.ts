@@ -4,12 +4,14 @@
 //   ?cnpj=12345678000190                    só esse CNPJ
 //   ?ciencia=1|0                            liga/desliga o registro da "Ciência da Operação" nesta chamada
 //   ?diagnostico=1                          só valida o certificado e lista os CNPJs (não consulta a SEFAZ)
+//   ?fonte=nfse                             em vez da SEFAZ, lê as NFS-e do Sistema Nacional (ADN, adn.nfse.gov.br)
 //
 // Chamada por agendador (pg_cron + pg_net) com o header x-sync-secret. Guia: docs/CAPTURA_NFE_ENTRADA.md.
-// O certificado A1 vem da tela (tabela dfe_certificado, criptografado) ou, se não houver, das variáveis
+// Certificados A1 vêm da tela (tabela dfe_certificados, um por CNPJ, criptografados) ou, se não houver, das variáveis
 // DFE_CERT_PFX_BASE64 + DFE_CERT_SENHA. Variáveis de ambiente (nunca no código): DFE_SYNC_SECRET,
 // VITE_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY; opcionais: DFE_CNPJS, DFE_UF_AUTOR, DFE_AMBIENTE,
-// DFE_CIENCIA_AUTOMATICA, DFE_ACEITAR_CADEIA_ICP, DFE_CHAVE_CRIPTOGRAFIA, DFE_URL_DISTRIBUICAO, DFE_URL_EVENTO.
+// DFE_CIENCIA_AUTOMATICA, DFE_ACEITAR_CADEIA_ICP, DFE_CHAVE_CRIPTOGRAFIA, DFE_URL_DISTRIBUICAO, DFE_URL_EVENTO,
+// NFSE_AMBIENTE (producao|homologacao), NFSE_ADN_URL (base da API de contribuintes do ADN).
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -116,25 +118,68 @@ export function decifrarSegredo(cifrado: string): string {
   return Buffer.concat([decifra.update(tudo.slice(28)) as unknown as Uint8Array, decifra.final() as unknown as Uint8Array] as unknown as Uint8Array[]).toString('utf8')
 }
 
-// Certificado enviado pela tela (tem prioridade) ou, na falta dele, o das variáveis de ambiente.
-export async function carregarCertificadoConfigurado(
-  supabase: SupabaseClient
-): Promise<{ cert: Certificado; origem: 'painel' | 'variavel' } | null> {
-  const { data, error } = await supabase.from('dfe_certificado').select('cifrado').eq('id', 1).maybeSingle()
-  if (error && !/relation .* does not exist|does not exist/i.test(error.message)) throw new Error(`Erro ao ler o certificado: ${error.message}`)
-  if (data?.cifrado) {
-    let dados: { pfx: string; senha: string }
-    try {
-      dados = JSON.parse(decifrarSegredo(data.cifrado)) as { pfx: string; senha: string }
-    } catch {
-      throw new Error('Não foi possível abrir o certificado guardado (a chave do servidor mudou?). Envie o certificado de novo pela tela.')
+export interface CertificadoGuardado {
+  cnpj: string // CNPJ do certificado (dono)
+  cert: Certificado
+  origem: 'painel' | 'variavel'
+}
+
+function abrirCifrado(cifrado: string, rotulo: string): Certificado {
+  let dados: { pfx: string; senha: string }
+  try {
+    dados = JSON.parse(decifrarSegredo(cifrado)) as { pfx: string; senha: string }
+  } catch {
+    throw new Error(`Não foi possível abrir o certificado guardado${rotulo} (a chave do servidor mudou?). Envie o certificado de novo pela tela.`)
+  }
+  return abrirPfx(dados.pfx, dados.senha)
+}
+
+const semTabela = (msg: string) => /relation .* does not exist|does not exist|schema cache/i.test(msg)
+
+// Todos os certificados: os enviados pela tela (um por CNPJ); antes da migration 0103, o único da tabela antiga;
+// na falta de qualquer um, o das variáveis de ambiente.
+export async function carregarCertificados(supabase: SupabaseClient): Promise<CertificadoGuardado[]> {
+  const lista: CertificadoGuardado[] = []
+  const { data, error } = await supabase.from('dfe_certificados').select('cnpj, cifrado').order('cnpj')
+  if (error && !semTabela(error.message)) throw new Error(`Erro ao ler os certificados: ${error.message}`)
+  for (const linha of (data ?? []) as { cnpj: string; cifrado: string }[]) {
+    lista.push({ cnpj: linha.cnpj, cert: abrirCifrado(linha.cifrado, ` do CNPJ ${linha.cnpj}`), origem: 'painel' })
+  }
+  if (lista.length === 0) {
+    const { data: antigo, error: erroAntigo } = await supabase.from('dfe_certificado').select('cifrado').eq('id', 1).maybeSingle()
+    if (erroAntigo && !semTabela(erroAntigo.message)) throw new Error(`Erro ao ler o certificado: ${erroAntigo.message}`)
+    if (antigo?.cifrado) {
+      const cert = abrirCifrado(antigo.cifrado as string, '')
+      lista.push({ cnpj: cert.cnpj ?? '', cert, origem: 'painel' })
     }
-    return { cert: abrirPfx(dados.pfx, dados.senha), origem: 'painel' }
   }
-  if (process.env.DFE_CERT_PFX_BASE64) {
-    return { cert: abrirPfx(process.env.DFE_CERT_PFX_BASE64, process.env.DFE_CERT_SENHA ?? ''), origem: 'variavel' }
+  if (lista.length === 0 && process.env.DFE_CERT_PFX_BASE64) {
+    const cert = abrirPfx(process.env.DFE_CERT_PFX_BASE64, process.env.DFE_CERT_SENHA ?? '')
+    lista.push({ cnpj: cert.cnpj ?? '', cert, origem: 'variavel' })
   }
-  return null
+  return lista
+}
+
+// Certificado para consultar um CNPJ: o do próprio CNPJ; senão, um da mesma raiz (8 primeiros dígitos); senão, o
+// primeiro (a SEFAZ/ADN recusam se a raiz não bater, e a tela mostra o motivo). Vencidos ficam por último.
+export function certificadoPara(lista: CertificadoGuardado[], cnpj: string): CertificadoGuardado | null {
+  const validos = [...lista].sort((a, b) => Number(b.cert.validoAte.getTime() > Date.now()) - Number(a.cert.validoAte.getTime() > Date.now()))
+  return (
+    validos.find((c) => c.cnpj === cnpj) ??
+    validos.find((c) => c.cnpj.slice(0, 8) === cnpj.slice(0, 8)) ??
+    validos[0] ??
+    null
+  )
+}
+
+// Compatível com o uso antigo: o melhor certificado para o CNPJ informado (ou o primeiro).
+export async function carregarCertificadoConfigurado(
+  supabase: SupabaseClient,
+  cnpj = ''
+): Promise<{ cert: Certificado; origem: 'painel' | 'variavel' } | null> {
+  const lista = await carregarCertificados(supabase)
+  const escolhido = cnpj ? certificadoPara(lista, cnpj) : (lista[0] ?? null)
+  return escolhido ? { cert: escolhido.cert, origem: escolhido.origem } : null
 }
 
 // ---------- chamadas SOAP à SEFAZ ----------
@@ -603,21 +648,20 @@ async function executar(req: VercelRequest, res: VercelResponse) {
   }
 
   const supabase = createClient(supabaseUrl, serviceRoleKey)
-  let configurado: Awaited<ReturnType<typeof carregarCertificadoConfigurado>>
+  let certificados: CertificadoGuardado[]
   try {
-    configurado = await carregarCertificadoConfigurado(supabase)
+    certificados = await carregarCertificados(supabase)
   } catch (e) {
     res.status(500).json({ error: descreverErro(e) })
     return
   }
-  if (!configurado) {
+  if (certificados.length === 0) {
     // Sem certificado ainda: não é erro (o agendador pode já estar criado antes do envio do certificado).
     res.status(200).json({ ok: true, desligado: true, motivo: 'Nenhum certificado A1 configurado (envie pela tela de Certificado digital).' })
     return
   }
-  const cert = configurado.cert
-  if (cert.validoAte.getTime() < Date.now()) {
-    res.status(500).json({ error: `O certificado A1 venceu em ${cert.validoAte.toISOString().slice(0, 10)}. Envie o certificado renovado.` })
+  if (certificados.every((c) => c.cert.validoAte.getTime() < Date.now())) {
+    res.status(500).json({ error: 'Todos os certificados A1 estão vencidos. Envie o certificado renovado.' })
     return
   }
 
@@ -629,11 +673,17 @@ async function executar(req: VercelRequest, res: VercelResponse) {
     return
   }
 
+  if (req.query.fonte === 'nfse') {
+    const resultado = await capturarNfse(supabase, certificados, alvos)
+    res.status(resultado.ok ? 200 : 502).json(resultado)
+    return
+  }
+
   if (req.query.diagnostico === '1') {
     res.status(200).json({
       ok: true,
       diagnostico: true,
-      certificado: { origem: configurado.origem, cnpj: cert.cnpj, validoAte: cert.validoAte.toISOString().slice(0, 10) },
+      certificados: certificados.map((c) => ({ origem: c.origem, cnpj: c.cnpj, validoAte: c.cert.validoAte.toISOString().slice(0, 10) })),
       ambiente: ambiente().tpAmb === 1 ? 'producao' : 'homologacao',
       cnpjs: alvos,
       cienciaAutomatica: process.env.DFE_CIENCIA_AUTOMATICA === '1',
@@ -641,7 +691,7 @@ async function executar(req: VercelRequest, res: VercelResponse) {
     return
   }
   const ciencia = req.query.ciencia === '1' ? true : req.query.ciencia === '0' ? false : process.env.DFE_CIENCIA_AUTOMATICA === '1'
-  const resultado = await capturarNotas(supabase, cert, alvos, ciencia)
+  const resultado = await capturarNotas(supabase, certificados, alvos, ciencia)
   res.status(resultado.ok ? 200 : 502).json(resultado)
 }
 
@@ -681,7 +731,7 @@ export async function cnpjsParaConsultar(supabase: SupabaseClient, so = ''): Pro
 // Consulta a SEFAZ para os CNPJs informados (usado pelo agendador e pelo botão "Buscar notas agora" da tela).
 export async function capturarNotas(
   supabase: SupabaseClient,
-  cert: Certificado,
+  certificados: CertificadoGuardado[],
   alvos: Alvo[],
   ciencia: boolean
 ): Promise<{ ok: boolean; aviso?: string; ciencia: boolean; cnpjs: ResumoCnpj[] }> {
@@ -693,7 +743,301 @@ export async function capturarNotas(
   const resultados: ResumoCnpj[] = []
   for (const alvo of alvos) {
     if (resultados.length > 0) await pausa(1500) // um CNPJ de cada vez, sem rajada
-    resultados.push(await consultarCnpj(supabase, alvo, cert, ciencia, fim, janela))
+    const escolhido = certificadoPara(certificados, alvo.cnpj)
+    if (!escolhido || escolhido.cert.validoAte.getTime() < Date.now()) {
+      resultados.push({ cnpj: alvo.cnpj, consultas: 0, resumos: 0, completas: 0, eventos: 0, ignoradas: 0, situacao: 'erro: sem certificado válido para este CNPJ' })
+      continue
+    }
+    resultados.push(await consultarCnpj(supabase, alvo, escolhido.cert, ciencia, fim, janela))
   }
   return { ok: resultados.every((r) => !r.situacao.startsWith('erro')), ciencia, cnpjs: resultados }
+}
+
+
+// ======================================================================================================
+// NFS-e do Sistema Nacional (ADN): distribuição por NSU para o contribuinte, com o certificado A1 (mTLS).
+//   GET {base}/DFe/{NSU}?cnpjConsulta={CNPJ}   base = https://adn.nfse.gov.br/contribuintes
+// Resposta (JSON): StatusProcessamento (texto), LoteDFe [{ NSU, ChaveAcesso, TipoDocumento, TipoEvento?,
+// ArquivoXml (XML em gzip+base64), DataHoraGeracao? }], Erros. Até 50 documentos por chamada.
+// O manual oficial exige login e o Swagger só abre com certificado, então o código é defensivo: não supõe o
+// sinal de fim nem se o NSU informado volta junto; limita as páginas por rodada; guarda a resposta crua quando
+// algo foge do esperado; nunca grava a mesma nota duas vezes (chave de acesso única).
+// ======================================================================================================
+
+const NFSE_POR_LOTE = 50
+const NFSE_PAGINAS_POR_RODADA = 10
+const NFSE_ESPERA_FIM_MS = 60 * 60_000 // depois de chegar ao fim, espera 1 hora para consultar de novo
+const NFSE_ESPERA_ERRO_MS = 2 * 60 * 60_000
+
+function baseAdn(): string {
+  if (process.env.NFSE_ADN_URL) return process.env.NFSE_ADN_URL.replace(/\/+$/, '')
+  const homolog = (process.env.NFSE_AMBIENTE ?? '').toLowerCase().startsWith('homolog')
+  return homolog ? 'https://adn.producaorestrita.nfse.gov.br/contribuintes' : 'https://adn.nfse.gov.br/contribuintes'
+}
+
+function obterJson(url: string, cert: Certificado): Promise<{ status: number; texto: string }> {
+  return new Promise((resolve, reject) => {
+    const alvo = new URL(url)
+    const req = https.request(
+      {
+        method: 'GET',
+        hostname: alvo.hostname,
+        port: alvo.port || 443,
+        path: alvo.pathname + alvo.search,
+        headers: { Accept: 'application/json' },
+        timeout: 25000,
+        key: cert.chavePem,
+        cert: cert.certPem,
+        rejectUnauthorized: process.env.DFE_ACEITAR_CADEIA_ICP !== '1',
+      },
+      (res) => {
+        let texto = ''
+        res.setEncoding('utf-8')
+        res.on('data', (c: string) => (texto += c))
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, texto }))
+      }
+    )
+    req.on('timeout', () => req.destroy(new Error('O ADN não respondeu a tempo (timeout)')))
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+// Campo do JSON sem depender da caixa (o ADN usa PascalCase; aceitamos camelCase também).
+function campo(obj: Record<string, unknown> | null | undefined, nome: string): unknown {
+  if (!obj) return undefined
+  if (nome in obj) return obj[nome]
+  const alvo = nome.toLowerCase()
+  const chave = Object.keys(obj).find((k) => k.toLowerCase() === alvo)
+  return chave ? obj[chave] : undefined
+}
+
+export function decodificarArquivoXml(valor: string): string {
+  const texto = valor.trim()
+  if (texto.startsWith('<')) return texto
+  const bytes = Buffer.from(texto, 'base64')
+  try {
+    return gunzipSync(new Uint8Array(bytes)).toString('utf-8')
+  } catch {
+    return bytes.toString('utf-8')
+  }
+}
+
+const tagNfse = (xml: string, ...caminho: string[]): string | null => {
+  let atual: string | null = xml
+  for (const nome of caminho.slice(0, -1)) {
+    atual = atual ? bloco(atual, nome) : null
+    if (!atual) return null
+  }
+  return atual ? tag(atual, caminho[caminho.length - 1]) : null
+}
+
+export interface NfseLida {
+  numero: string | null
+  dataEmissao: string | null
+  competencia: string | null
+  prestadorCnpj: string | null
+  prestadorNome: string | null
+  tomadorDoc: string | null
+  tomadorNome: string | null
+  valorServico: number | null
+  valorLiquido: number | null
+}
+
+// Campos principais do XML da NFS-e do padrão nacional (NFSe > infNFSe > DPS > infDPS).
+export function lerNfse(xml: string): NfseLida {
+  const inf = bloco(xml, 'infNFSe') ?? xml
+  const dps = bloco(inf, 'infDPS') ?? inf
+  const num = (v: string | null) => (v === null || v === '' || Number.isNaN(Number(v)) ? null : Number(v))
+  const toma = bloco(dps, 'toma')
+  const prest = bloco(dps, 'prest')
+  const emit = bloco(inf, 'emit')
+  return {
+    numero: tag(inf, 'nNFSe'),
+    dataEmissao: tag(dps, 'dhEmi') ?? tag(inf, 'dhProc'),
+    competencia: tag(dps, 'dCompet'),
+    prestadorCnpj: soDigitos(tagNfse(inf, 'emit', 'CNPJ') ?? (prest ? tag(prest, 'CNPJ') ?? tag(prest, 'CPF') : null)) || null,
+    prestadorNome: (emit ? tag(emit, 'xNome') : null) ?? (prest ? tag(prest, 'xNome') : null),
+    tomadorDoc: toma ? soDigitos(tag(toma, 'CNPJ') ?? tag(toma, 'CPF')) || null : null,
+    tomadorNome: toma ? tag(toma, 'xNome') : null,
+    valorServico: num(tagNfse(dps, 'valores', 'vServPrest', 'vServ') ?? tag(dps, 'vServ')),
+    valorLiquido: num(tagNfse(inf, 'valores', 'vLiq') ?? tag(inf, 'vLiq')),
+  }
+}
+
+export interface ResumoNfse {
+  cnpj: string
+  consultas: number
+  notas: number
+  eventos: number
+  canceladas: number
+  ultNsu: number
+  situacao: string
+}
+
+async function reservarNfse(supabase: SupabaseClient, cnpj: string): Promise<{ reservou: boolean; controle: Record<string, unknown> | null }> {
+  const { error: erroLinha } = await supabase.from('nfse_controle').upsert({ cnpj }, { onConflict: 'cnpj', ignoreDuplicates: true })
+  if (erroLinha) throw new Error(`controle da NFS-e: ${erroLinha.message}`)
+  const agora = new Date()
+  const { data, error } = await supabase
+    .from('nfse_controle')
+    .update({ proxima_consulta: new Date(agora.getTime() + 3 * 60_000).toISOString() })
+    .eq('cnpj', cnpj)
+    .or(`proxima_consulta.is.null,proxima_consulta.lte.${agora.toISOString()}`)
+    .select('cnpj')
+  if (error) throw new Error(`reservar consulta da NFS-e: ${error.message}`)
+  const { data: controle } = await supabase.from('nfse_controle').select('*').eq('cnpj', cnpj).maybeSingle()
+  return { reservou: (data?.length ?? 0) > 0, controle: (controle as Record<string, unknown> | null) ?? null }
+}
+
+async function gravarDocumentoNfse(supabase: SupabaseClient, cnpj: string, doc: Record<string, unknown>, resumo: ResumoNfse): Promise<void> {
+  const nsu = Number(campo(doc, 'NSU') ?? 0) || null
+  const chave = String(campo(doc, 'ChaveAcesso') ?? '').trim()
+  const tipo = String(campo(doc, 'TipoDocumento') ?? '').toUpperCase()
+  const bruto = campo(doc, 'ArquivoXml')
+  const xml = typeof bruto === 'string' && bruto ? decodificarArquivoXml(bruto) : ''
+  if (tipo.includes('EVENTO') || /<(pedRegEvento|evento|infEvento)\b/.test(xml)) {
+    const chaveNfse = tag(xml, 'chNFSe') ?? (chave || null)
+    const tipoEvento = String(campo(doc, 'TipoEvento') ?? '') || (xml.match(/<(e\d{6})\b/)?.[1] ?? null)
+    const { error } = await supabase.from('nfse_eventos').upsert(
+      { id: `${chave || chaveNfse}-${nsu ?? 0}`, chave_nfse: chaveNfse, cnpj_consulta: cnpj, nsu, tipo_evento: tipoEvento, xml: xml || null },
+      { onConflict: 'id' }
+    )
+    if (error) throw new Error(`gravar evento da NFS-e: ${error.message}`)
+    resumo.eventos++
+    // e101101 = cancelamento; e105102 = cancelamento por substituição (a nota deixa de valer).
+    const cancela = /101101|105102|cancel/i.test(`${tipoEvento ?? ''} ${xml.slice(0, 4000)}`)
+    if (cancela && chaveNfse) {
+      const { data: alterada } = await supabase
+        .from('nfse_documentos')
+        .update({ situacao: /105102|substitui/i.test(`${tipoEvento ?? ''} ${xml.slice(0, 4000)}`) ? 'substituida' : 'cancelada' })
+        .eq('chave', chaveNfse)
+        .select('chave')
+      if ((alterada?.length ?? 0) > 0) resumo.canceladas++
+    }
+    return
+  }
+  if (!chave) throw new Error('documento sem ChaveAcesso na resposta do ADN')
+  const lida = xml ? lerNfse(xml) : null
+  const papel = lida?.prestadorCnpj === cnpj ? 'emitida' : lida?.tomadorDoc === cnpj ? 'recebida' : 'outra'
+  const { error } = await supabase.from('nfse_documentos').upsert(
+    {
+      chave,
+      cnpj_consulta: cnpj,
+      nsu,
+      papel,
+      numero: lida?.numero ?? null,
+      data_emissao: lida?.dataEmissao ?? null,
+      competencia: lida?.competencia ?? null,
+      prestador_cnpj: lida?.prestadorCnpj ?? null,
+      prestador_nome: lida?.prestadorNome ?? null,
+      tomador_doc: lida?.tomadorDoc ?? null,
+      tomador_nome: lida?.tomadorNome ?? null,
+      valor_servico: lida?.valorServico ?? null,
+      valor_liquido: lida?.valorLiquido ?? null,
+      xml: xml || null,
+    },
+    { onConflict: 'chave' }
+  )
+  if (error) throw new Error(`gravar NFS-e: ${error.message}`)
+  resumo.notas++
+}
+
+// Lê as NFS-e novas de um CNPJ. Para na primeira resposta fora do esperado e guarda o começo dela em
+// ultima_mensagem (para análise), sem insistir: o ADN não publica regra de bloqueio, então a cautela é nossa.
+export async function consultarNfseCnpj(supabase: SupabaseClient, cnpj: string, cert: Certificado, fim: number): Promise<ResumoNfse> {
+  const resumo: ResumoNfse = { cnpj, consultas: 0, notas: 0, eventos: 0, canceladas: 0, ultNsu: 0, situacao: '' }
+  const { reservou, controle } = await reservarNfse(supabase, cnpj)
+  if (!reservou) {
+    resumo.situacao = `aguardando até ${String(controle?.proxima_consulta ?? '?')} (intervalo entre consultas ou outra busca em andamento)`
+    resumo.ultNsu = Number(controle?.ult_nsu ?? 0)
+    return resumo
+  }
+  let nsu = Number(controle?.ult_nsu ?? 0) || 0
+  let status = ''
+  let erro: string | null = null
+  let chegouAoFim = false
+  try {
+    for (let pagina = 0; pagina < NFSE_PAGINAS_POR_RODADA && Date.now() < fim; pagina++) {
+      if (pagina > 0) await pausa(1200)
+      const url = `${baseAdn()}/DFe/${nsu}?cnpjConsulta=${cnpj}`
+      const { status: http, texto } = await obterJson(url, cert)
+      resumo.consultas++
+      let json: Record<string, unknown> | null = null
+      try {
+        json = JSON.parse(texto) as Record<string, unknown>
+      } catch {
+        throw new Error(`ADN respondeu HTTP ${http} sem JSON: ${texto.replace(/\s+/g, ' ').slice(0, 400)}`)
+      }
+      status = String(campo(json, 'StatusProcessamento') ?? '')
+      const erros = campo(json, 'Erros')
+      const listaErros = Array.isArray(erros) ? (erros as Record<string, unknown>[]) : []
+      const textoErros = listaErros.map((e) => `${campo(e, 'Codigo') ?? ''} ${campo(e, 'Descricao') ?? ''}`.trim()).join('; ')
+      const lote = campo(json, 'LoteDFe')
+      const docs = Array.isArray(lote) ? (lote as Record<string, unknown>[]) : []
+      // Fim: nenhum documento novo (o ADN pode responder 404 com E2230 ou um status "nenhum documento").
+      const semDocumentos = docs.length === 0 && (http === 404 || /NENHUM|NAO_LOCALIZ|NÃO LOCALIZ/i.test(`${status} ${textoErros}`) || /E2230/.test(textoErros) || (http === 200 && listaErros.length === 0))
+      if (semDocumentos) {
+        chegouAoFim = true
+        break
+      }
+      if (http >= 400 || listaErros.length > 0) {
+        throw new Error(`ADN HTTP ${http}${status ? ` (${status})` : ''}: ${textoErros || texto.replace(/\s+/g, ' ').slice(0, 400)}`)
+      }
+      let maior = nsu
+      for (const doc of docs) {
+        await gravarDocumentoNfse(supabase, cnpj, doc, resumo)
+        maior = Math.max(maior, Number(campo(doc, 'NSU') ?? 0) || 0)
+      }
+      // Avança pelo maior NSU recebido. Se não avançou (o ADN devolveu só o NSU informado), chegou ao fim.
+      if (maior <= nsu) {
+        chegouAoFim = true
+        break
+      }
+      nsu = maior
+      await supabase.from('nfse_controle').update({ ult_nsu: nsu }).eq('cnpj', cnpj)
+      if (docs.length < NFSE_POR_LOTE) {
+        chegouAoFim = true
+        break
+      }
+    }
+  } catch (e) {
+    erro = descreverErro(e)
+  }
+  const agora = Date.now()
+  const errosSeguidos = erro ? (Number(controle?.erros_seguidos ?? 0) || 0) + 1 : 0
+  await supabase
+    .from('nfse_controle')
+    .update({
+      ult_nsu: nsu,
+      ultima_consulta: new Date(agora).toISOString(),
+      // Erro: espera mais a cada erro seguido (2h, 4h, 8h… até 24h). Fim: 1 hora. Parou no meio (limite de páginas): 2 min.
+      proxima_consulta: new Date(
+        agora + (erro ? Math.min(NFSE_ESPERA_ERRO_MS * 2 ** (errosSeguidos - 1), 24 * 3600_000) : chegouAoFim ? NFSE_ESPERA_FIM_MS : 2 * 60_000)
+      ).toISOString(),
+      ultimo_status: erro ? 'erro' : status || (chegouAoFim ? 'sem novos documentos' : 'parcial'),
+      ultima_mensagem: erro ? erro.slice(0, 900) : `${resumo.notas} nota(s), ${resumo.eventos} evento(s) nesta rodada`,
+      erros_seguidos: errosSeguidos,
+    })
+    .eq('cnpj', cnpj)
+  resumo.ultNsu = nsu
+  resumo.situacao = erro ? `erro: ${erro}` : chegouAoFim ? 'em dia' : 'parcial (continua na próxima rodada)'
+  return resumo
+}
+
+// NFS-e de cada CNPJ que tem certificado próprio ou da mesma raiz.
+export async function capturarNfse(supabase: SupabaseClient, certificados: CertificadoGuardado[], alvos: Alvo[]): Promise<{ ok: boolean; aviso?: string; cnpjs: ResumoNfse[] }> {
+  if (alvos.length === 0) return { ok: true, aviso: 'Nenhum CNPJ para consultar.', cnpjs: [] }
+  const fim = Date.now() + 40_000
+  const resultados: ResumoNfse[] = []
+  for (const alvo of alvos) {
+    const escolhido = certificadoPara(certificados, alvo.cnpj)
+    if (!escolhido || escolhido.cnpj.slice(0, 8) !== alvo.cnpj.slice(0, 8) || escolhido.cert.validoAte.getTime() < Date.now()) {
+      resultados.push({ cnpj: alvo.cnpj, consultas: 0, notas: 0, eventos: 0, canceladas: 0, ultNsu: 0, situacao: 'sem certificado válido da mesma raiz para este CNPJ' })
+      continue
+    }
+    if (resultados.length > 0) await pausa(1500)
+    resultados.push(await consultarNfseCnpj(supabase, alvo.cnpj, escolhido.cert, fim))
+  }
+  return { ok: resultados.every((r) => !r.situacao.startsWith('erro')), cnpjs: resultados }
 }

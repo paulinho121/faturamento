@@ -28,6 +28,7 @@ interface DadosIrpj {
   parametros: Parametros
   cfopsMercadoria: string[]
   cfopsDevolucao: string[]
+  nfseEmitidas?: Record<string, number>
   devolucoes: { chave: string; origem: 'saida' | 'entrada'; mes: number; valor: number; ipi: number }[]
   divergencias: { numero: string; cliente: string; data: string; valor: number; tipo: string; afetaFaturamento: boolean; filial: string }[]
   duplicadas: { cliente: string; a: { numero: string; data: string; valor: number }; b: { numero: string; data: string; valor: number } }[]
@@ -531,6 +532,17 @@ export function ApuracaoIrpjPage() {
               </tbody>
             </table>
           </div>
+          {dados?.nfseEmitidas && Object.keys(dados.nfseEmitidas).length > 0 && (
+            <p className="mb-xs flex flex-wrap items-center gap-x-md gap-y-xs rounded-lg border border-sky-200 bg-sky-50 px-sm py-xs font-label-md text-label-md text-sky-900">
+              <span className="material-symbols-outlined text-[16px]">receipt_long</span>
+              <span className="font-semibold">NFS-e emitidas (Sistema Nacional), para comparar com a linha de serviços:</span>
+              {meses.map((m) => (
+                <span key={m}>
+                  {NOME_MES[m - 1]} {formatCurrency(dados.nfseEmitidas?.[m] ?? 0)}
+                </span>
+              ))}
+            </p>
+          )}
           <p className="mb-lg font-label-md text-[11px] text-on-surface-variant">
             Valores em azul vêm do sistema; os destacados em amarelo foram digitados por você e prevalecem. Para voltar ao valor do sistema, apague o campo e saia dele.
           </p>

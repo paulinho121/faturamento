@@ -20,6 +20,19 @@ interface Situacao {
   configurado: boolean
   origem: 'painel' | 'variavel' | null
   certificado: CertificadoInfo | null
+  certificados?: CertificadoInfo[]
+  nfse?: {
+    cnpjs: {
+      cnpj: string
+      ultNsu: number | null
+      ultimaConsulta: string | null
+      proximaConsulta: string | null
+      status: string | null
+      mensagem: string | null
+      errosSeguidos: number
+    }[]
+    notas: { total: number; emitidas: number; recebidas: number; ultimaCaptura: string | null }
+  }
   avisos: string[]
   erroCertificado: string | null
   cienciaAutomatica: boolean
@@ -45,6 +58,12 @@ interface Situacao {
       manifestacao: string | null
     }[]
   }
+}
+
+interface ResultadoNfse {
+  ok: boolean
+  aviso?: string
+  cnpjs: { cnpj: string; consultas: number; notas: number; eventos: number; canceladas: number; ultNsu: number; situacao: string }[]
 }
 
 interface ResultadoBusca {
@@ -132,7 +151,12 @@ export function CertificadoPage() {
   const [senha, setSenha] = useState('')
   const [enviando, setEnviando] = useState(false)
   const [erroEnvio, setErroEnvio] = useState<string | null>(null)
-  const [confirmandoRemocao, setConfirmandoRemocao] = useState(false)
+  const [confirmandoRemocao, setConfirmandoRemocao] = useState<string | null>(null) // CNPJ do certificado
+  const [buscandoNfse, setBuscandoNfse] = useState(false)
+  const [resultadoNfse, setResultadoNfse] = useState<ResultadoNfse | null>(null)
+  const [erroNfse, setErroNfse] = useState<string | null>(null)
+  const [cnpjNfse, setCnpjNfse] = useState('')
+  const buscandoNfseRef = useRef(false)
   const [buscando, setBuscando] = useState(false)
   const [registrarCiencia, setRegistrarCiencia] = useState(false)
   const [resultadoBusca, setResultadoBusca] = useState<ResultadoBusca | null>(null)
@@ -240,18 +264,47 @@ export function CertificadoPage() {
     setBuscando(false)
   }
 
-  async function remover() {
-    const { status, json } = await chamarApi('DELETE')
-    setConfirmandoRemocao(false)
-    if (status === 200) {
-      push('success', 'Certificado removido. A captura de notas foi pausada.')
+  async function remover(cnpj: string) {
+    const { data } = await supabase.auth.getSession()
+    const resposta = await fetch(`/api/dfe-certificado?cnpj=${encodeURIComponent(cnpj)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${data.session?.access_token ?? ''}` },
+    })
+    let json: Record<string, unknown> = {}
+    try {
+      json = (await resposta.json()) as Record<string, unknown>
+    } catch {
+      /* sem corpo */
+    }
+    setConfirmandoRemocao(null)
+    if (resposta.status === 200) {
+      push('success', 'Certificado removido. As consultas desse CNPJ ficam pausadas até enviar outro.')
       await carregar()
     } else {
       push('error', String(json.erro ?? 'Não foi possível remover o certificado.'))
     }
   }
 
-  const diasParaVencer = situacao?.certificado ? Math.round((new Date(`${situacao.certificado.validoAte}T00:00:00`).getTime() - Date.now()) / 86_400_000) : null
+  async function buscarNfse() {
+    if (buscandoNfseRef.current) return
+    buscandoNfseRef.current = true
+    setBuscandoNfse(true)
+    setErroNfse(null)
+    setResultadoNfse(null)
+    try {
+      const { status, json } = await chamarApi('POST', { acao: 'consultar_nfse', cnpj: cnpjNfse || undefined })
+      if (status === 200) setResultadoNfse(json as unknown as ResultadoNfse)
+      else setErroNfse(String(json.erro ?? `Erro ${status} ao buscar as NFS-e.`))
+      await carregar()
+    } catch {
+      setErroNfse('Não foi possível falar com o servidor. A busca pode ter continuado; atualize a página em instantes.')
+    }
+    buscandoNfseRef.current = false
+    setBuscandoNfse(false)
+  }
+
+  const listaCertificados: CertificadoInfo[] = situacao?.certificados ?? (situacao?.certificado ? [situacao.certificado] : [])
+  const diasPara = (validoAte: string) => Math.round((new Date(`${validoAte}T00:00:00`).getTime() - Date.now()) / 86_400_000)
   const mostrarFormulario = !situacao?.configurado || substituindo || situacao.origem === 'variavel'
 
   return (
@@ -268,53 +321,76 @@ export function CertificadoPage() {
           <>
             <div className="mb-lg overflow-hidden rounded-xl border border-outline-variant bg-surface-container-lowest shadow-level2">
               <div className="border-b border-outline-variant p-lg">
-                <h3 className="font-title-md text-title-md text-on-surface">Certificado A1 da empresa</h3>
+                <h3 className="font-title-md text-title-md text-on-surface">Certificados A1</h3>
                 <p className="font-label-md text-label-md text-on-surface-variant">
-                  Usado para buscar automaticamente na SEFAZ as notas emitidas contra a empresa. O arquivo e a senha ficam
-                  guardados criptografados no servidor e nunca são exibidos.
+                  Usados para buscar automaticamente na SEFAZ as notas emitidas contra a empresa e, no Sistema Nacional, as
+                  NFS-e. Cada consulta usa o certificado do próprio CNPJ (ou um da mesma raiz). Arquivo e senha ficam guardados
+                  criptografados no servidor e nunca são exibidos.
                 </p>
               </div>
 
-              {situacao.certificado && (
-                <div className="space-y-xs p-lg">
-                  <div className="flex flex-wrap items-center gap-sm">
-                    <span className="material-symbols-outlined text-[22px] text-tertiary">verified_user</span>
-                    <p className="font-body-md font-semibold text-body-md text-on-surface">{situacao.certificado.titular ?? 'Certificado'}</p>
-                    {diasParaVencer !== null && (
-                      <span
-                        className={`rounded-full px-sm py-0.5 font-label-md text-label-md ${
-                          diasParaVencer < 0
-                            ? 'bg-error/10 text-error'
-                            : diasParaVencer <= 30
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-tertiary/10 text-tertiary'
-                        }`}
-                      >
-                        {diasParaVencer < 0 ? 'Vencido' : `Vence em ${diasParaVencer} dia${diasParaVencer === 1 ? '' : 's'}`}
-                      </span>
-                    )}
-                  </div>
-                  <p className="font-label-md text-label-md text-on-surface-variant">
-                    CNPJ {formataCnpj(situacao.certificado.cnpj)} · válido até{' '}
-                    {new Date(`${situacao.certificado.validoAte}T00:00:00`).toLocaleDateString('pt-BR')}
-                    {situacao.certificado.enviadoEm &&
-                      ` · enviado em ${dataHora(situacao.certificado.enviadoEm)}${situacao.certificado.enviadoPor ? ` por ${situacao.certificado.enviadoPor}` : ''}`}
-                  </p>
-                  {situacao.origem === 'variavel' && (
-                    <p className="font-label-md text-label-md text-on-surface-variant">
-                      Este certificado está configurado por variável de ambiente na Vercel. Enviar um certificado aqui passa a usar o enviado pela tela.
-                    </p>
+              {listaCertificados.length > 0 && (
+                <div className="divide-y divide-outline-variant">
+                  {listaCertificados.map((c) => {
+                    const dias = diasPara(c.validoAte)
+                    return (
+                      <div key={c.cnpj ?? c.titular ?? 'cert'} className="flex flex-wrap items-start justify-between gap-sm p-lg">
+                        <div className="min-w-0 space-y-xs">
+                          <div className="flex flex-wrap items-center gap-sm">
+                            <span className="material-symbols-outlined text-[22px] text-tertiary">verified_user</span>
+                            <p className="font-body-md font-semibold text-body-md text-on-surface">{c.titular ?? 'Certificado'}</p>
+                            <span
+                              className={`rounded-full px-sm py-0.5 font-label-md text-label-md ${
+                                dias < 0 ? 'bg-error/10 text-error' : dias <= 30 ? 'bg-amber-100 text-amber-800' : 'bg-tertiary/10 text-tertiary'
+                              }`}
+                            >
+                              {dias < 0 ? 'Vencido' : `Vence em ${dias} dia${dias === 1 ? '' : 's'}`}
+                            </span>
+                          </div>
+                          <p className="font-label-md text-label-md text-on-surface-variant">
+                            CNPJ {formataCnpj(c.cnpj)} · válido até {new Date(`${c.validoAte}T00:00:00`).toLocaleDateString('pt-BR')}
+                            {c.enviadoEm && ` · enviado em ${dataHora(c.enviadoEm)}${c.enviadoPor ? ` por ${c.enviadoPor}` : ''}`}
+                          </p>
+                        </div>
+                        {situacao.origem === 'painel' && c.cnpj && (
+                          confirmandoRemocao === c.cnpj ? (
+                            <span className="flex items-center gap-xs">
+                              <span className="font-label-md text-label-md text-error">Remover este certificado?</span>
+                              <button type="button" onClick={() => remover(c.cnpj as string)} className="rounded-full bg-error px-md py-xs font-label-md text-label-md text-on-error hover:opacity-90">
+                                Remover
+                              </button>
+                              <button type="button" onClick={() => setConfirmandoRemocao(null)} className="rounded-full px-md py-xs font-label-md text-label-md text-on-surface-variant hover:bg-surface-container-high">
+                                Cancelar
+                              </button>
+                            </span>
+                          ) : (
+                            <button type="button" onClick={() => setConfirmandoRemocao(c.cnpj)} className="rounded-full px-md py-xs font-label-md text-label-md text-error hover:bg-error/5">
+                              Remover
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )
+                  })}
+                  {(situacao.avisos.length > 0 || situacao.erroCertificado || situacao.origem === 'variavel') && (
+                    <div className="space-y-xs p-lg">
+                      {situacao.origem === 'variavel' && (
+                        <p className="font-label-md text-label-md text-on-surface-variant">
+                          Este certificado está configurado por variável de ambiente na Vercel. Enviar um certificado aqui passa a usar o enviado pela tela.
+                        </p>
+                      )}
+                      {situacao.avisos.map((a) => (
+                        <p key={a} className="flex items-start gap-xs font-label-md text-label-md text-amber-800">
+                          <span className="material-symbols-outlined text-[16px]">warning</span>
+                          {a}
+                        </p>
+                      ))}
+                      {situacao.erroCertificado && <p className="font-label-md text-label-md text-error">{situacao.erroCertificado}</p>}
+                    </div>
                   )}
-                  {situacao.avisos.map((a) => (
-                    <p key={a} className="flex items-start gap-xs font-label-md text-label-md text-amber-800">
-                      <span className="material-symbols-outlined text-[16px]">warning</span>
-                      {a}
-                    </p>
-                  ))}
-                  {situacao.erroCertificado && <p className="font-label-md text-label-md text-error">{situacao.erroCertificado}</p>}
                 </div>
               )}
-              {!situacao.certificado && (
+              {listaCertificados.length === 0 && (
                 <div className="p-lg">
                   <p className="flex items-center gap-xs font-body-md text-body-md text-on-surface-variant">
                     <span className="material-symbols-outlined text-[20px]">info</span>
@@ -327,7 +403,10 @@ export function CertificadoPage() {
               {mostrarFormulario ? (
                 <form onSubmit={enviar} className="space-y-md border-t border-outline-variant p-lg">
                   <p className="font-label-md font-semibold text-label-md text-on-surface">
-                    {situacao.configurado ? 'Enviar um novo certificado' : 'Enviar o certificado'}
+                    {situacao.configurado ? 'Adicionar ou trocar um certificado' : 'Enviar o certificado'}
+                  </p>
+                  <p className="font-label-md text-label-md text-on-surface-variant">
+                    Um certificado por CNPJ: enviar o de uma filial soma ao que já existe; enviar de novo o mesmo CNPJ substitui o anterior.
                   </p>
                   <label className="block">
                     <span className="mb-xs block font-label-md text-label-md text-on-surface-variant">Arquivo do certificado (.pfx ou .p12)</span>
@@ -380,28 +459,9 @@ export function CertificadoPage() {
                     onClick={() => setSubstituindo(true)}
                     className="flex items-center gap-xs rounded-full border border-outline-variant px-md py-xs font-label-md text-label-md text-on-surface-variant hover:bg-surface-container-high"
                   >
-                    <span className="material-symbols-outlined text-[16px]">sync</span>
-                    Substituir certificado
+                    <span className="material-symbols-outlined text-[16px]">add</span>
+                    Adicionar ou trocar certificado
                   </button>
-                  {confirmandoRemocao ? (
-                    <span className="flex items-center gap-xs">
-                      <span className="font-label-md text-label-md text-error">Remover e pausar a captura?</span>
-                      <button type="button" onClick={remover} className="rounded-full bg-error px-md py-xs font-label-md text-label-md text-on-error hover:opacity-90">
-                        Remover
-                      </button>
-                      <button type="button" onClick={() => setConfirmandoRemocao(false)} className="rounded-full px-md py-xs font-label-md text-label-md text-on-surface-variant hover:bg-surface-container-high">
-                        Cancelar
-                      </button>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmandoRemocao(true)}
-                      className="rounded-full px-md py-xs font-label-md text-label-md text-error hover:bg-error/5"
-                    >
-                      Remover
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -588,6 +648,89 @@ export function CertificadoPage() {
                           : c.errosSeguidos > 0
                             ? `${c.errosSeguidos} erro${c.errosSeguidos === 1 ? '' : 's'} seguido${c.errosSeguidos === 1 ? '' : 's'}`
                             : 'Funcionando'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="mb-lg overflow-hidden rounded-xl border border-outline-variant bg-surface-container-lowest shadow-level2">
+              <div className="border-b border-outline-variant p-lg">
+                <h3 className="font-title-md text-title-md text-on-surface">Captura de NFS-e (Sistema Nacional)</h3>
+                <p className="font-label-md text-label-md text-on-surface-variant">
+                  Lê do Ambiente de Dados Nacional (nfse.gov.br) as NFS-e emitidas e recebidas por cada CNPJ, com o certificado
+                  do CNPJ. Só traz notas do emissor nacional; prefeituras com sistema próprio ficam de fora. Depois de chegar ao
+                  fim, espera 1 hora para consultar de novo.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-md p-lg sm:grid-cols-4">
+                {[
+                  ['NFS-e capturadas', String(situacao.nfse?.notas.total ?? 0)],
+                  ['Emitidas', String(situacao.nfse?.notas.emitidas ?? 0)],
+                  ['Recebidas e outras', String(situacao.nfse?.notas.recebidas ?? 0)],
+                  ['Última captura', dataHora(situacao.nfse?.notas.ultimaCaptura ?? null)],
+                ].map(([rotulo, valor]) => (
+                  <div key={rotulo}>
+                    <p className="font-label-md text-label-md text-on-surface-variant">{rotulo}</p>
+                    <p className="font-title-md text-title-md text-on-surface">{valor}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-end gap-sm border-t border-outline-variant p-lg">
+                <label className="block">
+                  <span className="mb-xs block font-label-md text-label-md text-on-surface-variant">CNPJ</span>
+                  <select
+                    value={cnpjNfse}
+                    onChange={(e) => setCnpjNfse(e.target.value)}
+                    className="rounded-xl border border-outline-variant bg-surface px-md py-xs font-body-md text-body-md text-on-surface focus:border-primary focus:outline-none"
+                  >
+                    <option value="">Todos com certificado</option>
+                    {situacao.cnpjsConsulta.map((c) => (
+                      <option key={c.cnpj} value={c.cnpj}>
+                        {c.nome ? `${c.nome} — ` : ''}
+                        {formataCnpj(c.cnpj)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={buscarNfse}
+                  disabled={buscandoNfse || !situacao.configurado}
+                  className="flex items-center gap-xs rounded-full bg-primary px-lg py-sm font-label-md text-label-md text-on-primary hover:opacity-90 disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-[18px]">{buscandoNfse ? 'hourglass_top' : 'cloud_download'}</span>
+                  {buscandoNfse ? 'Buscando…' : 'Buscar NFS-e agora'}
+                </button>
+              </div>
+              {erroNfse && <p className="mx-lg mb-lg rounded-lg bg-error/5 p-sm font-label-md text-label-md text-error">{erroNfse}</p>}
+              {resultadoNfse && (
+                <div className="space-y-xs border-t border-outline-variant p-lg">
+                  {resultadoNfse.aviso && <p className="font-label-md text-label-md text-on-surface">{resultadoNfse.aviso}</p>}
+                  {resultadoNfse.cnpjs.map((c) => (
+                    <p key={c.cnpj} className={`font-label-md text-label-md ${c.situacao.startsWith('erro') ? 'text-error' : 'text-on-surface'}`}>
+                      <strong>{formataCnpj(c.cnpj)}</strong>: {c.notas} nota(s), {c.eventos} evento(s)
+                      {c.canceladas ? `, ${c.canceladas} cancelada(s)` : ''} em {c.consultas} consulta(s) · NSU {c.ultNsu} · {c.situacao}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {(situacao.nfse?.cnpjs ?? []).length > 0 && (
+                <div className="divide-y divide-outline-variant border-t border-outline-variant">
+                  {(situacao.nfse?.cnpjs ?? []).map((c) => (
+                    <div key={c.cnpj} className="flex flex-wrap items-center justify-between gap-sm p-lg">
+                      <div className="min-w-0">
+                        <p className="font-body-md font-semibold text-body-md text-on-surface">{formataCnpj(c.cnpj)}</p>
+                        <p className="font-label-md text-label-md text-on-surface-variant">
+                          Última consulta {dataHora(c.ultimaConsulta)} · próxima a partir de {dataHora(c.proximaConsulta)} · NSU {c.ultNsu ?? 0}
+                        </p>
+                        {c.mensagem && <p className="break-all font-label-md text-label-md text-on-surface-variant">{c.status}: {c.mensagem}</p>}
+                      </div>
+                      <span
+                        className={`rounded-full px-sm py-0.5 font-label-md text-label-md ${c.errosSeguidos > 0 ? 'bg-error/10 text-error' : 'bg-tertiary/10 text-tertiary'}`}
+                      >
+                        {c.errosSeguidos > 0 ? `${c.errosSeguidos} erro${c.errosSeguidos === 1 ? '' : 's'} seguido${c.errosSeguidos === 1 ? '' : 's'}` : 'Funcionando'}
                       </span>
                     </div>
                   ))}
