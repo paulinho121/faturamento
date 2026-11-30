@@ -23,6 +23,12 @@ const ATALHOS = [
     texto: 'Notas fiscais de serviço do Sistema Nacional, emitidas e recebidas: busque, confira e baixe os XMLs.',
   },
   {
+    to: '/dashboard/certificado',
+    icon: 'verified_user',
+    titulo: 'Certificado digital',
+    texto: 'Certificados A1 de cada CNPJ (envie o de uma filial ou o renovado) e situação das capturas da SEFAZ e das NFS-e.',
+  },
+  {
     to: '/dashboard/notas-entrada',
     icon: 'inbox',
     titulo: 'Notas de entrada',

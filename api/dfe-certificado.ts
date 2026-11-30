@@ -1,5 +1,5 @@
-// Gerenciamento do certificado digital A1 pela tela (só o diretor). O perfil da contabilidade só LÊ as notas capturadas
-// e baixa os XMLs (recurso=notas, xml e zip); certificado, busca na SEFAZ, período e Ciência da Operação são só do diretor.
+// Gerenciamento dos certificados digitais A1 pela tela. O diretor faz tudo. A contabilidade vê a situação, lista e baixa
+// as notas e envia certificados; remover certificado, buscar na SEFAZ/ADN, período, reler e Ciência da Operação são só do diretor.
 //
 //   GET     /api/dfe-certificado   situação: certificado (CNPJ, titular, validade), captura por CNPJ e avisos
 //   POST    /api/dfe-certificado   { pfxBase64, senha } valida o .pfx, criptografa e guarda
@@ -99,10 +99,18 @@ async function executar(req: VercelRequest, res: VercelResponse) {
     res.status(401).json({ erro: 'Acesso restrito ao diretor. Entre novamente.' })
     return
   }
-  const recursoPedido = typeof req.query.recurso === 'string' ? req.query.recurso : ''
-  if (usuario.papel === 'contabilidade' && !(req.method === 'GET' && ['notas', 'xml', 'zip', 'nfse', 'nfse_xml', 'nfse_zip'].includes(recursoPedido))) {
-    res.status(403).json({ erro: 'Este perfil só consulta e baixa as notas capturadas.' })
-    return
+  if (usuario.papel === 'contabilidade') {
+    let corpoPrevio: Record<string, unknown> = {}
+    try {
+      corpoPrevio = req.method === 'POST' ? ((typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body ?? {})) as Record<string, unknown>) : {}
+    } catch {
+      corpoPrevio = {}
+    }
+    const enviandoCertificado = req.method === 'POST' && !corpoPrevio.acao && typeof corpoPrevio.pfxBase64 === 'string'
+    if (!(req.method === 'GET' || enviandoCertificado)) {
+      res.status(403).json({ erro: 'Este perfil consulta as notas e envia certificados; buscar, remover, período e Ciência são do diretor.' })
+      return
+    }
   }
 
   if (req.method === 'DELETE') {

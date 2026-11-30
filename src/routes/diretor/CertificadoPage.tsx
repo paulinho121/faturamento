@@ -4,7 +4,7 @@ import { Skeleton } from '../../components/ui/Skeleton'
 import { useAuth } from '../../auth/AuthContext'
 import { supabase } from '../../lib/supabaseClient'
 import { useToast } from '../../ui/ToastContext'
-import { diretorNavItems } from './nav'
+import { navFiscal } from './nav'
 
 interface CertificadoInfo {
   cnpj: string | null
@@ -142,6 +142,8 @@ async function chamarApi(metodo: 'GET' | 'POST' | 'DELETE', corpo?: unknown): Pr
 
 export function CertificadoPage() {
   const { profile } = useAuth()
+  // A contabilidade vê a tela e envia certificados; buscar, mudar período, reler, remover e Ciência são só do diretor.
+  const ehDiretor = profile?.role === 'diretor'
   const { push } = useToast()
   const [situacao, setSituacao] = useState<Situacao | null>(null)
   const [carregando, setCarregando] = useState(true)
@@ -308,7 +310,7 @@ export function CertificadoPage() {
   const mostrarFormulario = !situacao?.configurado || substituindo || situacao.origem === 'variavel'
 
   return (
-    <AppShell title="Certificado digital" navItems={diretorNavItems(profile)} onRefresh={carregar}>
+    <AppShell title="Certificado digital" navItems={navFiscal(profile)} onRefresh={carregar}>
       {carregando ? (
         <div className="space-y-sm">
           <Skeleton className="h-32 w-full" />
@@ -352,7 +354,7 @@ export function CertificadoPage() {
                             {c.enviadoEm && ` · enviado em ${dataHora(c.enviadoEm)}${c.enviadoPor ? ` por ${c.enviadoPor}` : ''}`}
                           </p>
                         </div>
-                        {situacao.origem === 'painel' && c.cnpj && (
+                        {situacao.origem === 'painel' && c.cnpj && ehDiretor && (
                           confirmandoRemocao === c.cnpj ? (
                             <span className="flex items-center gap-xs">
                               <span className="font-label-md text-label-md text-error">Remover este certificado?</span>
@@ -487,6 +489,7 @@ export function CertificadoPage() {
                   </div>
                 ))}
               </div>
+              {ehDiretor && (
               <div className="space-y-sm border-t border-outline-variant p-lg">
                 <p className="font-label-md font-semibold text-label-md text-on-surface">Período das notas</p>
                 <div className="flex flex-wrap items-end gap-sm">
@@ -542,6 +545,8 @@ export function CertificadoPage() {
                   </p>
                 )}
               </div>
+              )}
+              {ehDiretor && (
               <div className="space-y-sm border-t border-outline-variant p-lg">
                 <div className="flex flex-wrap items-center gap-sm">
                   <button
@@ -615,6 +620,7 @@ export function CertificadoPage() {
                   </div>
                 )}
               </div>
+              )}
               {situacao.captura.cnpjs.length > 0 && (
                 <div className="divide-y divide-outline-variant border-t border-outline-variant">
                   {situacao.captura.cnpjs.map((c) => (
@@ -677,6 +683,7 @@ export function CertificadoPage() {
                   </div>
                 ))}
               </div>
+              {ehDiretor && (
               <div className="flex flex-wrap items-end gap-sm border-t border-outline-variant p-lg">
                 <label className="block">
                   <span className="mb-xs block font-label-md text-label-md text-on-surface-variant">CNPJ</span>
@@ -704,6 +711,7 @@ export function CertificadoPage() {
                   {buscandoNfse ? 'Buscando…' : 'Buscar NFS-e agora'}
                 </button>
               </div>
+              )}
               {erroNfse && <p className="mx-lg mb-lg rounded-lg bg-error/5 p-sm font-label-md text-label-md text-error">{erroNfse}</p>}
               {resultadoNfse && (
                 <div className="space-y-xs border-t border-outline-variant p-lg">

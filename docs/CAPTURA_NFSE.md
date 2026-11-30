@@ -30,7 +30,7 @@ O contrato foi montado pela lista oficial de endereços do gov.br e por implemen
 
 ## Onde ver
 
-- **Certificado digital → Captura de NFS-e (Sistema Nacional):** totais, situação por CNPJ, NSU e o botão **Buscar NFS-e agora** (só o diretor).
+- **Certificado digital → Captura de NFS-e (Sistema Nacional):** totais, situação por CNPJ, NSU e o botão **Buscar NFS-e agora** (só o diretor). A contabilidade também abre esta tela: vê os certificados e a situação das capturas e pode **enviar certificados**; remover e buscar continuam com o diretor.
 - **NFS-e** (menu do diretor e da contabilidade): lista com filtros (período, emitidas/recebidas, situação, busca), total autorizado do filtro e download do XML (individual e .zip).
 - **IRPJ e CSLL:** abaixo da tabela, o total de NFS-e emitidas por mês, para comparar com a linha de serviços. Por enquanto **não substitui** a linha (o sistema já tem algumas NFS-e lançadas à mão e locações em NF-e; trocar direto poderia contar em dobro).
 

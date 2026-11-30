@@ -116,7 +116,7 @@ export default function App() {
           <Route
             path="/dashboard/certificado"
             element={
-              <RequireRole role="diretor">
+              <RequireRole role={['diretor', 'contabilidade']}>
                 <CertificadoPage />
               </RequireRole>
             }

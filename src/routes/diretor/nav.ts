@@ -9,6 +9,7 @@ export function contabilidadeNavItems() {
     { to: '/dashboard/impostometro', icon: 'account_balance', label: 'Impostômetro' },
     { to: '/dashboard/notas-entrada', icon: 'inbox', label: 'Notas entrada' },
     { to: '/dashboard/nfse', icon: 'receipt_long', label: 'NFS-e' },
+    { to: '/dashboard/certificado', icon: 'verified_user', label: 'Certificado' },
   ]
 }
 
