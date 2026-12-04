@@ -47,6 +47,9 @@ function log(msg) {
   console.log(`[${new Date().toLocaleString('pt-BR')}] ${msg}`)
 }
 
+// Data de corte vinda do servidor: notas emitidas antes dela nem são enviadas.
+let dataCorteAtual = null
+
 async function buscarPastaConfigurada() {
   try {
     const resposta = await fetch(apiUrl, { headers: { 'x-watcher-secret': config.secret } })
@@ -55,6 +58,7 @@ async function buscarPastaConfigurada() {
       log(`Erro ao buscar configuração: ${json.error ?? resposta.status}`)
       return undefined
     }
+    dataCorteAtual = json.data_corte || null
     return json.pasta || null
   } catch (err) {
     log(`Falha de conexão ao buscar configuração: ${err.message}`)
@@ -83,6 +87,23 @@ async function enviarArquivo(caminho) {
   }
   if (conteudo.length === 0) return
 
+  // Nota emitida antes da data de corte: nem chega ao servidor (cada requisição
+  // consulta o banco, e pastas com anos de XML estouravam o pool de conexões).
+  const texto = conteudo.toString('utf-8')
+  // Eventos (ex.: cancelamento, *-can.xml) não são NF-e: o servidor recusa com 400
+  // e, sem marcar como enviado, o watcher tentaria de novo a cada varredura.
+  if (!/<infNFe[\s>]/i.test(texto)) {
+    enviados.add(chave)
+    salvarEnviados(enviados)
+    return
+  }
+  const emissao = (texto.match(/<dhEmi>(\d{4}-\d{2}-\d{2})/) ?? texto.match(/<dEmi>(\d{4}-\d{2}-\d{2})/))?.[1]
+  if (dataCorteAtual && emissao && emissao < dataCorteAtual) {
+    enviados.add(chave)
+    salvarEnviados(enviados)
+    return
+  }
+
   try {
     const resposta = await fetch(apiUrl, {
       method: 'POST',
@@ -110,9 +131,18 @@ function ehXml(nome) {
   return nome.toLowerCase().endsWith('.xml')
 }
 
+// Um arquivo por vez. Antes, a varredura disparava uma requisição por XML de uma
+// vez só; agora cada envio espera o anterior terminar.
+let fila = Promise.resolve()
+function enfileirar(caminho) {
+  fila = fila
+    .then(() => enviarArquivo(caminho))
+    .catch((err) => log(`Erro inesperado com ${path.basename(caminho)}: ${err.message}`))
+}
+
 function varrerPasta(pasta) {
   for (const nome of fs.readdirSync(pasta)) {
-    if (ehXml(nome)) enviarArquivo(path.join(pasta, nome))
+    if (ehXml(nome)) enfileirar(path.join(pasta, nome))
   }
 }
 
@@ -149,7 +179,7 @@ function observarPasta(pasta) {
       caminho,
       setTimeout(() => {
         pendentes.delete(caminho)
-        if (fs.existsSync(caminho)) enviarArquivo(caminho)
+        if (fs.existsSync(caminho)) enfileirar(caminho)
       }, 500)
     )
   })
