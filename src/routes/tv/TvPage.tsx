@@ -4,6 +4,7 @@ import { useAuth } from '../../auth/AuthContext'
 import { usePainelTv, type PainelPedido } from '../../hooks/usePainelTv'
 import { useAtualizacaoAutomatica } from '../../hooks/useAtualizacaoAutomatica'
 import { CorridaCavalinhos } from '../../components/tv/CorridaCavalinhos'
+import { RankingMesTv } from '../../components/tv/RankingMesTv'
 import { diasUteisDoMes, ehDiaUtil } from '../../lib/diasUteis'
 import { formatCurrency } from '../../lib/format'
 import { roleHome } from '../../lib/roleHome'
@@ -15,6 +16,8 @@ const MAX_CARDS = 4
 const MAX_CARDS_DEVOLVIDOS = 3
 // Tempo em cada página quando a coluna tem mais pedidos do que cartões visíveis.
 const SEGUNDOS_POR_PAGINA = 8
+// Tempo em cada visão da faixa do topo: corrida dos cavalinhos e ranking do mês, alternando.
+const SEGUNDOS_POR_FAIXA = 15
 
 // O painel é desenhado sempre em 1920x1080 e escalado pra caber na tela —
 // assim fica igual numa TV Full HD, num monitor 1366x768 ou num 16:10.
@@ -400,6 +403,13 @@ export function TvPage() {
     return () => clearInterval(t)
   }, [])
 
+  // A faixa do topo alterna entre a corrida dos cavalinhos e o ranking do mês.
+  const [mostraRanking, setMostraRanking] = useState(false)
+  useEffect(() => {
+    const t = setInterval(() => setMostraRanking((m) => !m), SEGUNDOS_POR_FAIXA * 1000)
+    return () => clearInterval(t)
+  }, [])
+
   const calculo = useMemo(() => {
     if (!dados) return null
     const [ano, mes] = dados.hoje.split('-').map(Number)
@@ -638,7 +648,11 @@ export function TvPage() {
           </section>
         </div>
 
-        <CorridaCavalinhos vendedores={dados.vendedores} metaEmpresa={dados.meta_mes} />
+        {mostraRanking ? (
+          <RankingMesTv vendedores={dados.vendedores} />
+        ) : (
+          <CorridaCavalinhos vendedores={dados.vendedores} metaEmpresa={dados.meta_mes} />
+        )}
 
         <div className="relative grid min-h-0 flex-1 grid-cols-9 gap-3">
           {colunas.map(({ coluna, lista }) => {
