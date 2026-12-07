@@ -11,6 +11,7 @@ import { DashboardPage } from './routes/diretor/DashboardPage'
 import { DiretorPedidosPage } from './routes/diretor/PedidosPage'
 import { OrientacoesPage } from './routes/diretor/OrientacoesPage'
 import { BiPage } from './routes/diretor/BiPage'
+import { ProdutosPage } from './routes/diretor/ProdutosPage'
 import { UploadPage } from './routes/faturista/UploadPage'
 import { FaturistaPedidosPage } from './routes/faturista/PedidosPage'
 import { VendedorPage } from './routes/vendedor/VendedorPage'
@@ -135,6 +136,14 @@ export default function App() {
             element={
               <RequireRole role="diretor">
                 <BiPage />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="/dashboard/produtos"
+            element={
+              <RequireRole role="diretor">
+                <ProdutosPage />
               </RequireRole>
             }
           />

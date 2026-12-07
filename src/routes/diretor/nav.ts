@@ -26,6 +26,7 @@ export function diretorNavItems(profile: Profile | null, pedidosPendentes = 0, o
     ...(hasModule(profile, 'financeiro') ? [{ to: '/financeiro', icon: 'account_balance', label: 'Financeiro' }] : []),
     { to: '/dashboard/pedidos', icon: 'note_add', label: 'Pedidos', badge: pedidosPendentes },
     { to: '/dashboard/bi', icon: 'insights', label: 'BI' },
+    { to: '/dashboard/produtos', icon: 'inventory_2', label: 'Produtos' },
     { to: '/dashboard/impostometro', icon: 'account_balance', label: 'Impostômetro' },
     { to: '/dashboard/apuracao-irpj', icon: 'request_quote', label: 'IRPJ e CSLL' },
     { to: '/dashboard/notas-entrada', icon: 'inbox', label: 'Notas entrada' },
