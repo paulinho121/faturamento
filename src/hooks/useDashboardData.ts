@@ -20,6 +20,17 @@ export interface TransferenciaPorFilial {
   valor: number
 }
 
+// Receitas do mês que não vêm em NF-e (NFS-e de serviço e contratos de locação).
+export interface FaturamentoObservacao {
+  id: string
+  tipo: 'nfse' | 'contrato_locacao'
+  numero: string
+  cliente: string
+  data_emissao: string | null
+  valor: number
+  observacao: string | null
+}
+
 const EMPTY_KPIS: Kpis = {
   faturamento: 0,
   nf_count: 0,
@@ -60,6 +71,7 @@ export function useDashboardData() {
   const [feed, setFeed] = useState<Invoice[]>([])
   const [loading, setLoading] = useState(true)
   const [dailyFaturamento, setDailyFaturamento] = useState<Record<number, number>>({})
+  const [observacoes, setObservacoes] = useState<FaturamentoObservacao[]>([])
 
   const rpcParams = useMemo(() => {
     const params: Record<string, any> = {
@@ -227,6 +239,21 @@ export function useDashboardData() {
     }
     setDailyFaturamento(dailyMap)
 
+    // Observações (NFS-e e contratos) são do mês inteiro: só aparecem sem filtros de filial, vendedor etc.
+    const semOutrosFiltros = !filters.dia && !filters.filialId && !filters.estado && !filters.tipoOperacao &&
+      !filters.vendedorId && !filters.meioPagamento && !filters.clienteSearch
+    if (filters.mes && filters.ano && semOutrosFiltros) {
+      const { data: obsData } = await supabase
+        .from('faturamento_observacoes')
+        .select('id, tipo, numero, cliente, data_emissao, valor, observacao')
+        .eq('ano', filters.ano)
+        .eq('mes', filters.mes)
+        .order('data_emissao', { ascending: true })
+      setObservacoes(((obsData as FaturamentoObservacao[] | null) ?? []).map((o) => ({ ...o, valor: Number(o.valor) })))
+    } else {
+      setObservacoes([])
+    }
+
     setLoading(false)
   }, [filters, rpcParams])
 
@@ -263,6 +290,7 @@ export function useDashboardData() {
     feed,
     loading,
     dailyFaturamento,
+    observacoes,
     refetch: load,
   }
 }

@@ -4,6 +4,7 @@ import { FilterBar } from '../../components/filters/FilterBar'
 import { MonthTabs } from '../../components/filters/MonthTabs'
 import { KpiCard } from '../../components/kpi/KpiCard'
 import { FaturamentoCard } from '../../components/kpi/FaturamentoCard'
+import { ObservacoesMesCard } from '../../components/kpi/ObservacoesMesCard'
 import { HourlyBarChart } from '../../components/charts/HourlyBarChart'
 import { VendedorRanking, type RankingRow } from '../../components/charts/VendedorRanking'
 import { VendedorDetailModal } from '../../components/charts/VendedorDetailModal'
@@ -70,6 +71,7 @@ export function DashboardPage() {
     feed,
     loading,
     dailyFaturamento,
+    observacoes,
     refetch,
   } = useDashboardData()
   const { vendedores, filiais, tiposOperacao, meiosPagamento } = useLookups()
@@ -264,6 +266,10 @@ export function DashboardPage() {
           filiais={filiais}
           loading={loading}
         />
+      </div>
+
+      <div className="mb-md">
+        <ObservacoesMesCard observacoes={observacoes} faturamentoNotas={kpis.faturamento} loading={loading} />
       </div>
 
       <div className="mb-lg grid grid-cols-2 gap-md lg:grid-cols-3">
