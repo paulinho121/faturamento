@@ -542,6 +542,17 @@ export function TvPage() {
               <span className={`h-2.5 w-2.5 rounded-full ${semConexao ? 'bg-rose-400' : 'animate-pulse bg-[#3ddbc0]'}`} />
               {semConexao ? 'SEM CONEXÃO' : 'AO VIVO'}
             </span>
+            {contaDaTv && (
+              <button
+                type="button"
+                onClick={() => navigate('/sair')}
+                title="Sair desta TV"
+                className="flex items-center gap-1 rounded-full border border-white/25 px-4 py-1.5 text-base font-semibold text-white/70 hover:text-white"
+              >
+                <span className="material-symbols-outlined text-[18px]">logout</span>
+                Sair
+              </button>
+            )}
             <span className="text-6xl font-semibold tabular-nums tracking-tight">{hora}</span>
           </div>
         </header>
