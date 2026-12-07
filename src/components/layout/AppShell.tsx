@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import { NavLink } from 'react-router-dom'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { NavLink, useLocation } from 'react-router-dom'
 import { useAuth } from '../../auth/AuthContext'
 import { PullToRefresh } from '../ui/PullToRefresh'
 import { isEmbedded } from '../../lib/embed'
@@ -30,6 +30,16 @@ export function AppShell({
   const [trocandoSenha, setTrocandoSenha] = useState(false)
   // A conta da TV é compartilhada (abre por link): não troca senha por aqui.
   const podeTrocarSenha = !!session?.user.email && profile?.role !== 'tv'
+  const location = useLocation()
+  const rodapeRef = useRef<HTMLElement>(null)
+
+  // Com muitos itens a barra rola na horizontal: leva a tela atual para o centro.
+  useEffect(() => {
+    const rodape = rodapeRef.current
+    const ativo = rodape?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!rodape || !ativo) return
+    rodape.scrollTo({ left: ativo.offsetLeft - rodape.clientWidth / 2 + ativo.offsetWidth / 2, behavior: 'smooth' })
+  }, [location.pathname])
 
   return (
     <div className={`min-h-screen bg-background text-on-background ${embedded ? 'pb-28' : 'pb-32'}`}>
@@ -80,8 +90,11 @@ export function AppShell({
         {onRefresh ? <PullToRefresh onRefresh={onRefresh}>{children}</PullToRefresh> : children}
       </main>
 
-      <footer className="fixed bottom-0 left-0 z-50 w-full border-t border-outline-variant bg-surface/90 pb-[max(env(safe-area-inset-bottom),12px)] pt-sm shadow-[0_-4px_16px_rgba(0,0,0,0.04)] backdrop-blur-md">
-        <div className="mx-auto flex max-w-lg items-stretch gap-xs px-md">
+      <footer
+        ref={rodapeRef}
+        className="fixed bottom-0 left-0 z-50 w-full overflow-x-auto border-t border-outline-variant bg-surface/90 pb-[max(env(safe-area-inset-bottom),12px)] pt-sm shadow-[0_-4px_16px_rgba(0,0,0,0.04)] backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        <div className="mx-auto flex w-max min-w-full justify-center gap-xs px-md">
           {navItems.map((item) => (
             <NavLink
               key={item.to}
@@ -90,7 +103,7 @@ export function AppShell({
               // ficariam ativos juntos.
               end={navItems.some((o) => o !== item && o.to.startsWith(`${item.to}/`))}
               className={({ isActive }) =>
-                `group flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                `group flex w-[76px] shrink-0 flex-col items-center gap-1 rounded-xl py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   isActive ? 'text-on-surface' : 'text-on-surface-variant hover:text-on-surface'
                 }`
               }
@@ -117,7 +130,7 @@ export function AppShell({
                     )}
                   </span>
                   <span
-                    className={`max-w-full truncate font-label-md text-label-md ${isActive ? 'font-semibold' : ''}`}
+                    className={`px-xs text-center font-label-md text-label-md leading-tight ${isActive ? 'font-semibold' : ''}`}
                   >
                     {item.label}
                   </span>
