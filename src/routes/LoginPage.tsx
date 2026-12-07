@@ -18,7 +18,9 @@ export function LoginPage() {
   )
   const [forgotSent, setForgotSent] = useState(false)
 
-  if (!loading && session && profile) {
+  // A conta "tv" (link do Modo TV) não é um login de pessoa: a tela de login
+  // continua disponível mesmo com essa sessão aberta no navegador.
+  if (!loading && session && profile && profile.role !== 'tv') {
     return <Navigate to={roleHome(profile.role)} replace />
   }
 
