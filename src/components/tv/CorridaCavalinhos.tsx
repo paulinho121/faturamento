@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useFotosVendedores } from '../../hooks/useFotosVendedores'
 import type { PainelVendedor } from '../../hooks/usePainelTv'
+import { formatCurrency } from '../../lib/format'
 
 // Quanto mais perto da meta, mais animado (a foto fica a mesma; o humor vem
 // no emoji ao lado do nome).
@@ -24,9 +25,10 @@ interface Corredor {
   metaPessoal: boolean
 }
 
-// Corre quem foi marcado "na corrida" (escolha em "Fotos da TV"), vendendo ou
-// não. Cada um corre rumo à meta dele: a pessoal, se cadastrou; senão uma
-// parte igual da meta da empresa entre os que estão na corrida.
+// Entra quem foi marcado "na corrida" (escolha em "Fotos da TV"), vendendo ou
+// não. A barra de cada um vai até a meta pessoal dele (100%); quem não tem meta
+// pessoal cadastrada usa uma parte igual da meta da empresa entre os que estão
+// na corrida.
 function montarCorredores(vendedores: PainelVendedor[], metaEmpresa: number): Corredor[] {
   const naCorrida = vendedores.filter((v) => v.na_corrida)
   const parteIgual = naCorrida.length > 0 ? metaEmpresa / naCorrida.length : 0
@@ -42,9 +44,9 @@ function montarCorredores(vendedores: PainelVendedor[], metaEmpresa: number): Co
 
 function Rosto({ nome, url }: { nome: string; url?: string }) {
   return url ? (
-    <img src={url} alt={nome} className="h-[34px] w-[34px] rounded-full border-2 border-white/85 object-cover shadow-md shadow-black/40" />
+    <img src={url} alt={nome} className="h-10 w-10 shrink-0 rounded-full border-2 border-white/85 object-cover shadow-md shadow-black/40" />
   ) : (
-    <span className="flex h-[34px] w-[34px] items-center justify-center rounded-full border-2 border-white/85 bg-slate-600 text-sm font-bold shadow-md shadow-black/40">
+    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 border-white/85 bg-slate-600 text-sm font-bold shadow-md shadow-black/40">
       {iniciais(nome)}
     </span>
   )
@@ -57,44 +59,45 @@ export function CorridaCavalinhos({ vendedores, metaEmpresa }: { vendedores: Pai
   return (
     <section className="relative mb-3 shrink-0 rounded-xl border border-white/10 bg-white/[0.04] px-5 py-2">
       <div className="mb-1 flex items-center justify-between">
-        <h2 className="text-[15px] font-semibold uppercase tracking-[0.18em] text-white/50">🏇 Corrida rumo à meta do mês</h2>
-        <span className="text-sm text-white/40">🏁 = meta batida</span>
+        <h2 className="text-[15px] font-semibold uppercase tracking-[0.18em] text-white/50">🎯 Progresso rumo à meta do mês</h2>
+        <span className="text-sm text-white/40">barra = % da meta pessoal · dourado = meta batida</span>
       </div>
       {corredores.length === 0 ? (
         <p className="py-3 text-center text-xl text-white/50">
           Marque os vendedores da corrida em "Fotos da TV" e defina a meta do mês no Dashboard.
         </p>
       ) : (
-        <div className="grid grid-cols-4 gap-x-5 gap-y-0">
+        <div className="grid grid-cols-4 gap-x-5 gap-y-1">
           {corredores.map((c) => {
-            const pct = Math.min(Math.max(c.pct, 0), 1)
+            const preenchido = Math.min(Math.max(c.pct, 0), 1)
+            const batida = c.pct >= 1
             const url = c.vendedor.foto_path ? fotos[c.vendedor.foto_path] : undefined
             return (
-              <div key={c.vendedor.id} className="flex items-center gap-3">
-                <div className="flex w-[156px] shrink-0 items-center justify-between gap-1">
-                  <span className="truncate text-lg font-semibold">{c.vendedor.nome}</span>
-                  <span className="text-xl">{humor(c.pct)}</span>
-                </div>
-                <div className="relative h-[64px] flex-1">
-                  <div className="absolute inset-x-0 bottom-1 h-px border-b border-dashed border-white/25" />
-                  <span className="absolute bottom-1 right-0 text-3xl leading-none">🏁</span>
-                  <div
-                    className="absolute bottom-0 transition-all duration-[1500ms] ease-out"
-                    style={{ left: `${pct * 100}%`, transform: `translateX(-${pct * 100}%)` }}
-                  >
-                    <div className="relative">
-                      <span className="block text-[50px] leading-none" style={{ transform: 'scaleX(-1)' }}>
-                        🐎
-                      </span>
-                      <div className="absolute -top-[10px] left-[38%] -translate-x-1/2">
-                        <Rosto nome={c.vendedor.nome} url={url} />
-                      </div>
-                    </div>
+              <div key={c.vendedor.id} className="flex h-[60px] items-center gap-3 rounded-lg bg-white/[0.03] px-2">
+                <Rosto nome={c.vendedor.nome} url={url} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-base font-semibold">{c.vendedor.nome}</span>
+                      <span className="shrink-0 text-base">{humor(c.pct)}</span>
+                    </span>
+                    <span className="shrink-0 text-lg font-bold leading-tight tabular-nums text-[#a8e063]">
+                      {Math.round(c.pct * 100)}%
+                    </span>
+                  </div>
+                  <div className="mt-1 h-3 overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className={`h-full rounded-full transition-all duration-[1500ms] ease-out ${
+                        batida ? 'bg-amber-400' : 'bg-[#a8e063]/80'
+                      }`}
+                      style={{ width: `${preenchido * 100}%` }}
+                    />
+                  </div>
+                  <div className="mt-0.5 truncate text-xs tabular-nums text-white/50">
+                    {formatCurrency(c.vendedor.faturado_mes)} de {formatCurrency(c.meta)}
+                    {!c.metaPessoal && ' · meta da equipe'}
                   </div>
                 </div>
-                <span className="w-12 shrink-0 text-right text-lg font-bold tabular-nums text-[#a8e063]">
-                  {Math.round(c.pct * 100)}%
-                </span>
               </div>
             )
           })}
