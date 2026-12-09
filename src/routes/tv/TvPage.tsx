@@ -422,6 +422,26 @@ export function TvPage() {
     batidaAntes.current = metaDiaBatida
   }, [metaDiaBatida, calculo])
 
+  // TESTE TEMPORÁRIO (remover depois): dispara a celebração uma vez, na próxima NF que entrar
+  // em "Faturados hoje" com a TV aberta. Não dispara com os pedidos já faturados ao abrir a página.
+  const faturadosVistos = useRef<Set<string> | null>(null)
+  const testeFeito = useRef(false)
+  useEffect(() => {
+    if (!dados) return
+    const chaves = dados.pedidos.filter((p) => p.status === 'faturado').map((p) => `${p.numero}|${p.nf ?? ''}`)
+    if (faturadosVistos.current === null) {
+      faturadosVistos.current = new Set(chaves)
+      return
+    }
+    const novaNf = chaves.some((c) => !faturadosVistos.current!.has(c))
+    chaves.forEach((c) => faturadosVistos.current!.add(c))
+    if (novaNf && !testeFeito.current) {
+      testeFeito.current = true
+      setCelebrando(true)
+      setTimeout(() => setCelebrando(false), DURACAO_CELEBRACAO_MS)
+    }
+  }, [dados])
+
   const colunas = useMemo(() => {
     if (!dados) return []
     return COLUNAS.map((c) => {
