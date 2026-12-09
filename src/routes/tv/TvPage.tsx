@@ -4,7 +4,9 @@ import { useAuth } from '../../auth/AuthContext'
 import { usePainelTv, type PainelPedido } from '../../hooks/usePainelTv'
 import { useAtualizacaoAutomatica } from '../../hooks/useAtualizacaoAutomatica'
 import { CorridaCavalinhos } from '../../components/tv/CorridaCavalinhos'
+import CelebracaoMetaTv, { DURACAO_CELEBRACAO_MS } from '../../components/tv/CelebracaoMetaTv'
 import { RankingMesTv } from '../../components/tv/RankingMesTv'
+import { desbloquearSom } from '../../lib/tvSom'
 import { diasUteisDoMes, ehDiaUtil } from '../../lib/diasUteis'
 import { formatCurrency } from '../../lib/format'
 import { roleHome } from '../../lib/roleHome'
@@ -218,38 +220,6 @@ function Barra({ pct, cor = 'bg-[#00b499]' }: { pct: number; cor?: string }) {
   )
 }
 
-function Confete() {
-  const pecas = useMemo(
-    () =>
-      Array.from({ length: 48 }, (_, i) => ({
-        esquerda: Math.random() * 100,
-        atraso: Math.random() * 2.5,
-        duracao: 3 + Math.random() * 2.5,
-        emoji: ['🎉', '✨', '🎊', '⭐', '💚'][i % 5],
-        tamanho: 22 + Math.random() * 26,
-      })),
-    []
-  )
-  return (
-    <div className="pointer-events-none fixed inset-0 z-40 overflow-hidden">
-      {pecas.map((p, i) => (
-        <span
-          key={i}
-          className="absolute top-0"
-          style={{
-            left: `${p.esquerda}%`,
-            fontSize: p.tamanho,
-            animation: `tv-queda ${p.duracao}s ${p.atraso}s linear forwards`,
-            opacity: 0,
-          }}
-        >
-          {p.emoji}
-        </span>
-      ))}
-    </div>
-  )
-}
-
 function Cartao({
   pedido,
   coluna,
@@ -387,12 +357,22 @@ export function TvPage() {
   }
 
   const [agora, setAgora] = useState(() => Date.now())
-  const [confete, setConfete] = useState(false)
+  const [celebrando, setCelebrando] = useState(false)
   const batidaAntes = useRef<boolean | null>(null)
 
   useEffect(() => {
     const t = setInterval(() => setAgora(Date.now()), 20_000)
     return () => clearInterval(t)
+  }, [])
+
+  // Som da celebração: o navegador só libera áudio depois de um clique ou tecla na página.
+  useEffect(() => {
+    window.addEventListener('pointerdown', desbloquearSom)
+    window.addEventListener('keydown', desbloquearSom)
+    return () => {
+      window.removeEventListener('pointerdown', desbloquearSom)
+      window.removeEventListener('keydown', desbloquearSom)
+    }
   }, [])
 
   // Coluna com mais cartões do que cabem troca de página sozinha, pra todos
@@ -430,12 +410,12 @@ export function TvPage() {
 
   const metaDiaBatida = !!calculo && calculo.metaDiaria > 0 && calculo.pctDia >= 1
 
-  // Confete só quando a meta é batida COM a TV ligada (não ao abrir já batida).
+  // Celebração só quando a meta é batida COM a TV ligada (não ao abrir já batida).
   useEffect(() => {
     if (!calculo) return
     if (batidaAntes.current === false && metaDiaBatida) {
-      setConfete(true)
-      const t = setTimeout(() => setConfete(false), 9000)
+      setCelebrando(true)
+      const t = setTimeout(() => setCelebrando(false), DURACAO_CELEBRACAO_MS)
       batidaAntes.current = metaDiaBatida
       return () => clearTimeout(t)
     }
@@ -492,12 +472,11 @@ export function TvPage() {
         style={{ width: LARGURA, height: ALTURA, left: esquerda, top: topo, transform: `scale(${escala})`, transformOrigin: 'top left' }}
       >
         <style>{`
-          @keyframes tv-queda { 0% { transform: translateY(-8vh) rotate(0deg); opacity: 1 } 100% { transform: translateY(108vh) rotate(540deg); opacity: 1 } }
           @keyframes tv-entra { 0% { transform: translate(-50%, -140%); opacity: 0 } 12% { transform: translate(-50%, 0); opacity: 1 } 90% { transform: translate(-50%, 0); opacity: 1 } 100% { transform: translate(-50%, -140%); opacity: 0 } }
           @keyframes tv-pisca { 0%, 100% { background-color: rgba(0, 180, 153, 0.40) } 50% { background-color: rgba(0, 180, 153, 0) } }
         `}</style>
 
-        {confete && <Confete />}
+        {celebrando && <CelebracaoMetaTv />}
 
         {evento && (
           <div
