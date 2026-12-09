@@ -13,6 +13,13 @@ export interface PainelVendedor {
   pedidos_mes: number
 }
 
+// Última NF lançada (função ultima_nf_tv): usada pelo teste da celebração na TV.
+export interface UltimaNf {
+  id: string
+  numero_nf: string
+  valor: number
+}
+
 export interface PainelPedido {
   numero: number
   cliente: string
@@ -72,13 +79,15 @@ export function usePainelTv() {
   const [evento, setEvento] = useState<PainelEvento | null>(null)
   // numero do pedido -> o que aconteceu com ele há pouco (destaque na lista)
   const [destaques, setDestaques] = useState<Record<number, 'novo' | 'mudou'>>({})
+  const [ultimaNf, setUltimaNf] = useState<UltimaNf | null>(null)
 
   const anterior = useRef<PainelDados | null>(null)
   const contador = useRef(0)
   const debounce = useRef<ReturnType<typeof setTimeout>>()
 
   const carregar = useCallback(async () => {
-    const { data, error } = await supabase.rpc('painel_tv')
+    const [resposta, respostaNf] = await Promise.all([supabase.rpc('painel_tv'), supabase.rpc('ultima_nf_tv')])
+    const { data, error } = resposta
     if (error) {
       setErro(error.message)
       return
@@ -125,6 +134,8 @@ export function usePainelTv() {
     }
     anterior.current = novo
     setDados(novo)
+    // Última NF lançada (qualquer origem). Se a função ainda não existir no banco, fica null.
+    setUltimaNf(respostaNf.error ? null : ((respostaNf.data as UltimaNf | null) ?? null))
   }, [])
 
   useEffect(() => {
@@ -147,5 +158,5 @@ export function usePainelTv() {
     }
   }, [carregar])
 
-  return { dados, erro, atualizadoEm, evento, destaques }
+  return { dados, erro, atualizadoEm, evento, destaques, ultimaNf }
 }

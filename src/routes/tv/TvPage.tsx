@@ -342,7 +342,7 @@ export function TvPage() {
   const { ativa: telaCheia, alternar: alternarTelaCheia } = useTelaCheia()
   const { suportado: wakeSuportado, ativa: telaLigada, negado: wakeNegado } = useTelaLigada()
   const { escala, esquerda, topo } = useEscala()
-  const { dados, erro, atualizadoEm, evento, destaques } = usePainelTv()
+  const { dados, erro, atualizadoEm, evento, destaques, ultimaNf } = usePainelTv()
   // Sem ninguém por perto: depois de cada deploy a TV se atualiza sozinha.
   useAtualizacaoAutomatica()
 
@@ -422,25 +422,31 @@ export function TvPage() {
     batidaAntes.current = metaDiaBatida
   }, [metaDiaBatida, calculo])
 
-  // TESTE TEMPORÁRIO (remover depois): dispara a celebração uma vez, na próxima NF que entrar
-  // em "Faturados hoje" com a TV aberta. Não dispara com os pedidos já faturados ao abrir a página.
+  // TESTE TEMPORÁRIO (remover depois): dispara a celebração uma vez, na próxima NF que entrar com
+  // a TV aberta (upload de XML, via ultima_nf_tv, ou pedido marcado como faturado). Não dispara com
+  // o que já existia ao abrir a página.
   const faturadosVistos = useRef<Set<string> | null>(null)
+  const nfVista = useRef<string | null | undefined>(undefined)
   const testeFeito = useRef(false)
   useEffect(() => {
     if (!dados) return
     const chaves = dados.pedidos.filter((p) => p.status === 'faturado').map((p) => `${p.numero}|${p.nf ?? ''}`)
-    if (faturadosVistos.current === null) {
+    const idNf = ultimaNf?.id ?? null
+    if (faturadosVistos.current === null || nfVista.current === undefined) {
       faturadosVistos.current = new Set(chaves)
+      nfVista.current = idNf
       return
     }
-    const novaNf = chaves.some((c) => !faturadosVistos.current!.has(c))
+    const novoPedido = chaves.some((c) => !faturadosVistos.current!.has(c))
     chaves.forEach((c) => faturadosVistos.current!.add(c))
-    if (novaNf && !testeFeito.current) {
+    const novaNf = idNf !== nfVista.current
+    nfVista.current = idNf
+    if ((novoPedido || novaNf) && !testeFeito.current) {
       testeFeito.current = true
       setCelebrando(true)
       setTimeout(() => setCelebrando(false), DURACAO_CELEBRACAO_MS)
     }
-  }, [dados])
+  }, [dados, ultimaNf])
 
   const colunas = useMemo(() => {
     if (!dados) return []
