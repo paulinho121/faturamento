@@ -336,6 +336,7 @@ async function criarOrcamento(
   }
 
   const linha = {
+    id_externo: idExterno,
     numero_os: numeroOs,
     data_aprovacao: dataAprovacao || null,
     tipo_servico: texto(body.tipo_servico) || null,
