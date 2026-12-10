@@ -2,6 +2,7 @@
 //
 //   POST  tipo "nfe_pecas"    XML procNFe autorizado (filial SP) entra em invoices
 //         tipo "nfse_servico" NFS-e entra no bloco "Observações do mês" (fora do KPI)
+//         tipo "orcamento"    orçamento aprovado da OS vai para assistencia_orcamentos (pendente de faturar)
 //   GET   teste de conexão: confere segredo e configuração
 //
 // Roda com a service role key (ignora RLS de propósito: quem chama não é usuário do sistema).
@@ -16,6 +17,8 @@ const CODIGO_UNICIDADE = '23505'
 const LIMITE_CLIENTE = 200
 const LIMITE_OBSERVACAO = 1000
 const LIMITE_ID_EXTERNO = 100
+const LIMITE_TEXTO = 200
+const LIMITE_PECAS = 200
 
 function segredoConfere(recebido: string | string[] | undefined, esperado: string): boolean {
   if (typeof recebido !== 'string') return false
@@ -238,6 +241,157 @@ async function criarNfse(
   return { status: 201, corpo: { ok: true, tipo: 'nfse_servico', numero, id_externo: idExterno || null } }
 }
 
+function objeto(valor: unknown): Record<string, unknown> {
+  return valor && typeof valor === 'object' && !Array.isArray(valor) ? (valor as Record<string, unknown>) : {}
+}
+
+function numeroDe(valor: unknown): number | null {
+  if (typeof valor === 'number') return Number.isFinite(valor) ? valor : null
+  const t = texto(valor)
+  if (!t) return null
+  const n = Number(t)
+  return Number.isFinite(n) ? n : null
+}
+
+function dataValida(valor: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(valor) && !Number.isNaN(Date.parse(`${valor}T00:00:00Z`))
+}
+
+// Orçamento aprovado da OS. Pendente até faturar; reenvio com o mesmo id_externo substitui o anterior só enquanto estiver pendente.
+async function criarOrcamento(
+  supabase: SupabaseClient,
+  servicoProfileId: string,
+  body: Record<string, unknown>,
+  idExterno: string
+): Promise<Resposta> {
+  const invalido = (error: string): Resposta => ({ status: 400, corpo: { error } })
+
+  if (!idExterno) return invalido('Campo "id_externo" é obrigatório no orçamento.')
+
+  const numeroOs = texto(body.numero_os)
+  if (!numeroOs || numeroOs.length > LIMITE_TEXTO) {
+    return invalido(`Campo "numero_os" é obrigatório (até ${LIMITE_TEXTO} caracteres).`)
+  }
+
+  const cliente = objeto(body.cliente)
+  const clienteNome = texto(cliente.nome)
+  if (!clienteNome || clienteNome.length > LIMITE_CLIENTE) {
+    return invalido(`Campo "cliente.nome" é obrigatório (até ${LIMITE_CLIENTE} caracteres).`)
+  }
+
+  const dataAprovacao = texto(body.data_aprovacao)
+  if (dataAprovacao && !dataValida(dataAprovacao)) {
+    return invalido('Campo "data_aprovacao" deve estar no formato AAAA-MM-DD.')
+  }
+
+  const equipamento = objeto(body.equipamento)
+  const frete = objeto(body.frete)
+  const maoObra = objeto(body.mao_de_obra)
+  const temMaoDeObra = Object.keys(maoObra).length > 0
+
+  const pecasBrutas = body.pecas ?? []
+  if (!Array.isArray(pecasBrutas)) return invalido('Campo "pecas" deve ser uma lista.')
+  if (pecasBrutas.length > LIMITE_PECAS) return invalido(`Campo "pecas" passou de ${LIMITE_PECAS} itens.`)
+
+  const pecas: { codigo: string | null; descricao: string; ncm: string | null; quantidade: number; valor_unitario: number }[] = []
+  for (const [i, item] of pecasBrutas.entries()) {
+    const p = objeto(item)
+    const descricao = texto(p.descricao)
+    if (!descricao) return invalido(`Peça ${i + 1}: campo "descricao" é obrigatório.`)
+    const ncm = texto(p.ncm)
+    if (ncm && !/^\d{8}$/.test(ncm)) return invalido(`Peça ${i + 1}: "ncm" deve ter 8 dígitos.`)
+    const quantidade = numeroDe(p.quantidade)
+    if (quantidade === null || quantidade <= 0) return invalido(`Peça ${i + 1}: "quantidade" deve ser maior que zero.`)
+    const valorUnitario = numeroDe(p.valor_unitario)
+    if (valorUnitario === null || valorUnitario < 0) return invalido(`Peça ${i + 1}: "valor_unitario" deve ser não negativo.`)
+    pecas.push({ codigo: texto(p.codigo) || null, descricao, ncm: ncm || null, quantidade, valor_unitario: valorUnitario })
+  }
+
+  if (pecas.length === 0 && !temMaoDeObra) return invalido('Informe ao menos uma peça ou a mão de obra.')
+
+  const desconto = numeroDe(body.desconto_pecas_percentual) ?? 0
+  if (desconto < 0 || desconto > 100) return invalido('Campo "desconto_pecas_percentual" deve estar entre 0 e 100.')
+
+  const maoValor = numeroDe(maoObra.valor) ?? 0
+  if (maoValor < 0) return invalido('Campo "mao_de_obra.valor" não pode ser negativo.')
+
+  const freteValor = numeroDe(frete.valor) ?? 0
+  if (freteValor < 0) return invalido('Campo "frete.valor" não pode ser negativo.')
+
+  const total = numeroDe(body.total)
+  if (total === null || total < 0) return invalido('Campo "total" é obrigatório (número não negativo).')
+
+  // Confere o total com a soma dos itens, em centavos (evita erro de ponto flutuante).
+  const centavos = (v: number) => Math.round(v * 100)
+  const subtotalPecas = pecas.reduce((soma, p) => soma + centavos(p.quantidade * p.valor_unitario), 0)
+  const pecasComDesconto = Math.round(subtotalPecas * (1 - desconto / 100))
+  const totalCalculado = pecasComDesconto + centavos(maoValor) + centavos(freteValor)
+  if (Math.abs(centavos(total) - totalCalculado) > 1) {
+    return invalido(`Total não confere com os itens: a soma dá ${(totalCalculado / 100).toFixed(2)}.`)
+  }
+
+  const observacao = texto(body.observacao)
+  if (observacao.length > LIMITE_OBSERVACAO) {
+    return invalido(`Campo "observacao" passou de ${LIMITE_OBSERVACAO} caracteres.`)
+  }
+
+  const linha = {
+    numero_os: numeroOs,
+    data_aprovacao: dataAprovacao || null,
+    tipo_servico: texto(body.tipo_servico) || null,
+    cliente_nome: clienteNome,
+    cliente_documento: texto(cliente.documento) || null,
+    cliente_telefone: texto(cliente.telefone) || null,
+    cliente_email: texto(cliente.email) || null,
+    equipamento_modelo: texto(equipamento.modelo) || null,
+    equipamento_serie: texto(equipamento.numero_serie) || null,
+    pecas,
+    desconto_pecas_percentual: desconto,
+    mao_de_obra_descricao: texto(maoObra.descricao) || null,
+    mao_de_obra_valor: maoValor,
+    frete_metodo: texto(frete.metodo) || null,
+    frete_valor: freteValor,
+    total: centavos(total) / 100,
+    observacao: observacao || null,
+    payload: body,
+  }
+
+  const { data: existente, error: erroBusca } = await supabase
+    .from('assistencia_orcamentos')
+    .select('id, status')
+    .eq('id_externo', idExterno)
+    .maybeSingle()
+  if (erroBusca) return { status: 500, corpo: { error: `Erro ao consultar o banco: ${erroBusca.message}` } }
+
+  if (existente && existente.status !== 'pendente') {
+    return {
+      status: 409,
+      corpo: { error: `Este orçamento já está ${existente.status}: não aceita alteração.`, duplicado: true, status: existente.status },
+    }
+  }
+
+  if (existente) {
+    const { error } = await supabase
+      .from('assistencia_orcamentos')
+      .update({ ...linha, updated_at: new Date().toISOString() })
+      .eq('id', existente.id)
+    if (error) return { status: 500, corpo: { error: `Erro ao atualizar o orçamento: ${error.message}` } }
+    return { status: 200, corpo: { ok: true, tipo: 'orcamento', id_externo: idExterno, total: linha.total, atualizado: true } }
+  }
+
+  const { error } = await supabase
+    .from('assistencia_orcamentos')
+    .insert({ ...linha, status: 'pendente', created_by: servicoProfileId })
+  if (error) {
+    if (error.code === CODIGO_UNICIDADE) {
+      return { status: 409, corpo: { error: 'Este orçamento já consta no sistema.', duplicado: true } }
+    }
+    return { status: 500, corpo: { error: `Erro ao gravar o orçamento: ${error.message}` } }
+  }
+
+  return { status: 201, corpo: { ok: true, tipo: 'orcamento', id_externo: idExterno, total: linha.total, atualizado: false } }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST' && req.method !== 'GET') {
     res.setHeader('Allow', 'GET, POST')
@@ -284,7 +438,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     if (tipo === 'nfe_pecas') resultado = await criarNfePecas(supabase, servicoProfileId, body, idExterno)
     else if (tipo === 'nfse_servico') resultado = await criarNfse(supabase, servicoProfileId, body, idExterno)
-    else resultado = { status: 400, corpo: { error: 'Campo "tipo" deve ser "nfe_pecas" ou "nfse_servico".' } }
+    else if (tipo === 'orcamento') resultado = await criarOrcamento(supabase, servicoProfileId, body, idExterno)
+    else resultado = { status: 400, corpo: { error: 'Campo "tipo" deve ser "nfe_pecas", "nfse_servico" ou "orcamento".' } }
   } catch (e) {
     console.log(`[assistencia-nota] erro: ${e instanceof Error ? e.message : 'desconhecido'}`)
     resultado = { status: 500, corpo: { error: 'Erro inesperado ao processar a nota.' } }

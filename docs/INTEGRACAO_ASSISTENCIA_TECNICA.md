@@ -12,7 +12,7 @@ Sistema da AT ──POST /api/assistencia-nota (JSON)──▶ Sistema de Fatura
 ```
 
 - A chamada é **de servidor para servidor** (back-end da AT → nosso endereço). **Nunca** chame direto do navegador: o segredo de acesso vazaria.
-- Um único endereço recebe os dois tipos de nota. O campo `tipo` diz qual é.
+- Um único endereço recebe os três tipos (`nfe_pecas`, `nfse_servico` e `orcamento`). O campo `tipo` diz qual é.
 
 ## O que combinar com a gente antes de começar
 
@@ -92,11 +92,54 @@ Exemplo:
 
 Como isso entra no faturamento: a NFS-e aparece no bloco **"Observações do mês"** do dashboard, somada ao total com observações. **Ela não entra no KPI de faturamento** **[CONFIRMAR]**.
 
+### 4b. Enviar o orçamento aprovado da OS (`tipo: "orcamento"`)
+Enviar **depois que o cliente aprovar** o orçamento. Ele fica registrado como **pendente de faturamento** e é faturado no nosso sistema. Enquanto estiver pendente, não entra no total de faturamento.
+
+```json
+{
+  "tipo": "orcamento",
+  "id_externo": "OS-2026-0260-ORC",
+  "numero_os": "OS-2026-0260",
+  "data_aprovacao": "2026-12-10",
+  "tipo_servico": "pago",
+  "cliente": { "nome": "Nome do cliente", "documento": "12345678901", "telefone": "11999990000", "email": "cliente@exemplo.com" },
+  "equipamento": { "modelo": "LS 600X", "numero_serie": "dsklda45646" },
+  "pecas": [
+    { "codigo": "AP-FONTE-01", "descricao": "Fonte 600W", "ncm": "85044090", "quantidade": 1, "valor_unitario": 890.00 }
+  ],
+  "desconto_pecas_percentual": 0,
+  "mao_de_obra": { "descricao": "Troca da fonte e testes", "valor": 20.00 },
+  "frete": { "metodo": "Retirada no local", "valor": 0 },
+  "total": 910.00,
+  "observacao": "texto livre, até 1000 caracteres"
+}
+```
+
+| Campo | Obrigatório | Descrição |
+|---|---|---|
+| `tipo` | sim | `"orcamento"` |
+| `id_externo` | sim | Use `OS-<número>-ORC` (até 100 caracteres) |
+| `numero_os` | sim | Número da OS (até 200 caracteres) |
+| `cliente.nome` | sim | Nome do cliente (até 200 caracteres) |
+| `total` | sim | Total do orçamento, em reais |
+| `pecas` | ao menos peças **ou** mão de obra | Lista de peças: `descricao`, `quantidade` (maior que zero) e `valor_unitario`. `codigo` e `ncm` (8 dígitos) são opcionais |
+| `mao_de_obra` | ao menos peças **ou** mão de obra | `descricao` e `valor` |
+| `data_aprovacao` | não | `AAAA-MM-DD` |
+| `desconto_pecas_percentual` | não | De 0 a 100, aplicado sobre o total das peças |
+| `frete` | não | `metodo` e `valor` |
+| `cliente.documento`, `cliente.telefone`, `cliente.email`, `equipamento`, `tipo_servico`, `observacao` | não | Dados complementares |
+
+Regras:
+- O `total` precisa bater com a soma: peças (quantidade × valor unitário, menos o desconto) + mão de obra + frete. Diferença maior que R$ 0,01 retorna `400` com a soma calculada.
+- **Reenvio com o mesmo `id_externo`** (orçamento revisado) substitui o anterior, **enquanto ele estiver pendente**. Responde `200` com `"atualizado": true`.
+- Depois de **faturado** ou **cancelado** no nosso sistema, o orçamento não aceita mais alteração: responde `409`.
+
 ### 5. Tratar a resposta
 | Código | Significado | O que a AT deve fazer |
 |---|---|---|
-| **201** | Nota registrada. Corpo: `{ "ok": true, "tipo": "...", "numero": "..." }` | Marcar a nota como enviada e guardar o `numero` |
-| **409** | Essa nota já foi enviada (mesmo `id_externo` ou, no caso da NF-e, mesma chave). Corpo: `{ "error": "...", "duplicado": true }` | Tratar como **sucesso** ("já enviada"). Não é erro e não duplica nada |
+| **201** | Nota ou orçamento registrado. Corpo: `{ "ok": true, "tipo": "...", "numero": "..." }` (no orçamento, `id_externo` e `total`) | Marcar como enviado e guardar o retorno |
+| **200** | Só no orçamento: revisão substituiu o orçamento pendente. Corpo: `{ "ok": true, "atualizado": true }` | Tratar como sucesso |
+| **409** | Essa nota já foi enviada (mesmo `id_externo` ou, no caso da NF-e, mesma chave). No orçamento, também quando ele já foi faturado ou cancelado. Corpo: `{ "error": "...", "duplicado": true }` | Tratar como **sucesso** ("já enviada"). Não é erro e não duplica nada. No orçamento faturado, não há como alterar: avisar a nossa equipe |
 | **400** | Campo faltando ou inválido, nota não autorizada, XML que não é NF-e, ou data/valor fora do formato. A mensagem vem em `error` | Corrigir o dado e reenviar |
 | **404** | CNPJ do emissor não é o da filial SP | Avisar a nossa equipe |
 | **401** | Segredo ausente ou errado | Conferir `FATURAMENTO_AT_SECRET` |
@@ -118,4 +161,5 @@ Qualquer erro vem como `{ "error": "mensagem em português" }`.
 - Criar o endpoint `api/assistencia-nota.ts` com o segredo `AT_WEBHOOK_SECRET` (variável nova na Vercel).
 - NF-e de peças: parsear o XML e inserir em `invoices` com o mesmo tratamento do upload do faturista (filial pelo CNPJ emissor, `tipo_operacao` pela natureza da operação, `afeta_faturamento` pela regra padrão). Se a regra não bater, a nota entra como "Saída" e a equipe revisa.
 - NFS-e de serviço: inserir em `faturamento_observacoes` (tipo `nfse`, ano e mês pela data de emissão). É tabela de diretor, então o endpoint usa a chave de serviço.
+- Orçamento: grava em `assistencia_orcamentos` (migration 0109) com status `pendente`. Reenvio com o mesmo `id_externo` substitui enquanto pendente. Ainda não há tela para faturar: hoje a marcação de "faturado" é manual no banco.
 - CNPJ emissor confirmado: filial SP (05502390000383). Falta confirmar se as NF-es de peças contam como venda.
