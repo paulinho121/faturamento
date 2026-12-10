@@ -342,7 +342,7 @@ export function TvPage() {
   const { ativa: telaCheia, alternar: alternarTelaCheia } = useTelaCheia()
   const { suportado: wakeSuportado, ativa: telaLigada, negado: wakeNegado } = useTelaLigada()
   const { escala, esquerda, topo } = useEscala()
-  const { dados, erro, atualizadoEm, evento, destaques, ultimaNf } = usePainelTv()
+  const { dados, erro, atualizadoEm, evento, destaques, ultimaNf, orcamentos } = usePainelTv()
   // Sem ninguém por perto: depois de cada deploy a TV se atualiza sozinha.
   useAtualizacaoAutomatica()
 
@@ -670,7 +670,7 @@ export function TvPage() {
           <CorridaCavalinhos vendedores={dados.vendedores} metaEmpresa={dados.meta_mes} />
         )}
 
-        <div className="relative grid min-h-0 flex-1 grid-cols-9 gap-3">
+        <div className="relative grid min-h-0 flex-1 grid-cols-10 gap-3">
           {colunas.map(({ coluna, lista }) => {
             const max =
               coluna.chave === 'devolvido' ||
@@ -712,6 +712,35 @@ export function TvPage() {
             </section>
             )
           })}
+
+          <section className={`${PAINEL} flex min-h-0 flex-col overflow-hidden`}>
+            <div className="flex min-h-0 flex-1 flex-col p-2">
+              <h2 className="mb-2 flex shrink-0 items-center justify-between border-b border-white/10 px-1 pb-2 pt-1">
+                <span className="min-w-0 font-semibold leading-tight text-white text-base">Orçamentos AT para faturar</span>
+                <span className="min-w-[2.5rem] rounded-md bg-white/10 px-2 py-0.5 text-center text-2xl font-semibold tabular-nums text-white">
+                  {orcamentos.length}
+                </span>
+              </h2>
+              <ul className="min-h-0 flex-1 space-y-2 overflow-hidden">
+                {orcamentos.slice(0, MAX_CARDS).map((o) => (
+                  <li key={o.numero_os} className="rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-lg font-bold">{o.numero_os}</span>
+                      <span className="whitespace-nowrap text-lg font-bold tabular-nums text-sky-300">{formatCurrency(Number(o.total))}</span>
+                    </div>
+                    <p className="truncate text-base text-white/70">{o.cliente_nome}</p>
+                    <p className="text-sm text-white/45">há {haQuanto(o.created_at, agora).texto}</p>
+                  </li>
+                ))}
+                {orcamentos.length === 0 && (
+                  <li className="py-6 text-center text-xl text-white/35">Nenhum orçamento pendente</li>
+                )}
+              </ul>
+              {orcamentos.length > MAX_CARDS && (
+                <p className="shrink-0 pt-1 text-center text-xl font-bold text-white/60">+{orcamentos.length - MAX_CARDS} orçamentos</p>
+              )}
+            </div>
+          </section>
         </div>
 
         <footer className="relative mt-2 flex h-6 shrink-0 items-center justify-between text-sm text-white/40">

@@ -20,6 +20,14 @@ export interface UltimaNf {
   valor: number
 }
 
+// Orçamento da Assistência Técnica aguardando faturamento (função orcamentos_pendentes_tv).
+export interface OrcamentoPendenteTv {
+  numero_os: string
+  cliente_nome: string
+  total: number
+  created_at: string
+}
+
 export interface PainelPedido {
   numero: number
   cliente: string
@@ -80,13 +88,18 @@ export function usePainelTv() {
   // numero do pedido -> o que aconteceu com ele há pouco (destaque na lista)
   const [destaques, setDestaques] = useState<Record<number, 'novo' | 'mudou'>>({})
   const [ultimaNf, setUltimaNf] = useState<UltimaNf | null>(null)
+  const [orcamentos, setOrcamentos] = useState<OrcamentoPendenteTv[]>([])
 
   const anterior = useRef<PainelDados | null>(null)
   const contador = useRef(0)
   const debounce = useRef<ReturnType<typeof setTimeout>>()
 
   const carregar = useCallback(async () => {
-    const [resposta, respostaNf] = await Promise.all([supabase.rpc('painel_tv'), supabase.rpc('ultima_nf_tv')])
+    const [resposta, respostaNf, respostaOrc] = await Promise.all([
+      supabase.rpc('painel_tv'),
+      supabase.rpc('ultima_nf_tv'),
+      supabase.rpc('orcamentos_pendentes_tv'),
+    ])
     const { data, error } = resposta
     if (error) {
       setErro(error.message)
@@ -136,6 +149,8 @@ export function usePainelTv() {
     setDados(novo)
     // Última NF lançada (qualquer origem). Se a função ainda não existir no banco, fica null.
     setUltimaNf(respostaNf.error ? null : ((respostaNf.data as UltimaNf | null) ?? null))
+    // Orçamentos pendentes de faturamento. Se a função ainda não existir no banco, fica vazio.
+    setOrcamentos(respostaOrc.error ? [] : ((respostaOrc.data as OrcamentoPendenteTv[] | null) ?? []))
   }, [])
 
   useEffect(() => {
@@ -158,5 +173,5 @@ export function usePainelTv() {
     }
   }, [carregar])
 
-  return { dados, erro, atualizadoEm, evento, destaques, ultimaNf }
+  return { dados, erro, atualizadoEm, evento, destaques, ultimaNf, orcamentos }
 }
