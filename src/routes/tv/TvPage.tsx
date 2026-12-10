@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../auth/AuthContext'
-import { usePainelTv, type PainelPedido } from '../../hooks/usePainelTv'
+import { usePainelTv, type OrcamentoPendenteTv, type PainelPedido } from '../../hooks/usePainelTv'
 import { useAtualizacaoAutomatica } from '../../hooks/useAtualizacaoAutomatica'
 import { CorridaCavalinhos } from '../../components/tv/CorridaCavalinhos'
 import CelebracaoMetaTv, { DURACAO_CELEBRACAO_MS } from '../../components/tv/CelebracaoMetaTv'
@@ -217,6 +217,51 @@ function Barra({ pct, cor = 'bg-[#00b499]' }: { pct: number; cor?: string }) {
         style={{ width: `${Math.min(Math.max(pct, 0), 1) * 100}%` }}
       />
     </div>
+  )
+}
+
+// Item de uma coluna: pedido do CRM/fluxo, ou orçamento da AT (só na coluna "Recebido").
+type ItemColuna = { chave: string; desde: string; pedido?: PainelPedido; orcamento?: OrcamentoPendenteTv }
+
+// Orçamento da AT aguardando faturamento: mesmo formato do cartão do pedido, com selo próprio.
+function CardOrcamento({ orcamento, agora }: { orcamento: OrcamentoPendenteTv; agora: number }) {
+  const { texto, horas } = haQuanto(orcamento.created_at, agora)
+  const progresso = Math.min(horas / LIMITE_HORAS, 1)
+  const matiz = MATIZ_VERDE * (1 - progresso)
+  const estourou = horas >= LIMITE_HORAS
+  return (
+    <li
+      className="rounded-lg border bg-white/[0.05] px-3 py-2"
+      style={{
+        borderColor: estourou ? 'hsl(0 80% 55% / 0.7)' : 'rgb(255 255 255 / 0.1)',
+        borderLeft: '5px solid #a78bfa',
+      }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5">
+          <span className="text-lg font-semibold tabular-nums text-white/55">{orcamento.numero_os}</span>
+          <span className="rounded-md bg-violet-400/20 px-1.5 py-0.5 text-sm font-bold tracking-wider text-violet-200">ORÇAMENTO AT</span>
+        </span>
+        <span
+          className="whitespace-nowrap rounded-full px-2.5 py-0.5 text-base font-bold"
+          style={{ backgroundColor: `hsl(${matiz} 80% 45% / 0.25)`, color: `hsl(${matiz} 90% 72%)` }}
+        >
+          {estourou ? '⏱ ' : ''}
+          {texto}
+        </span>
+      </div>
+      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+        <div
+          className="h-full rounded-full transition-all duration-1000"
+          style={{ width: `${Math.max(progresso, 0.04) * 100}%`, backgroundColor: `hsl(${matiz} 80% 50%)` }}
+        />
+      </div>
+      <p className="mt-1 truncate text-2xl font-bold leading-tight text-white">{orcamento.cliente_nome}</p>
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="min-w-0 truncate text-base text-white/55">Orçamento aprovado</p>
+        <span className="shrink-0 whitespace-nowrap text-base font-bold tabular-nums text-white/85">{formatCurrency(Number(orcamento.total))}</span>
+      </div>
+    </li>
   )
 }
 
@@ -670,8 +715,16 @@ export function TvPage() {
           <CorridaCavalinhos vendedores={dados.vendedores} metaEmpresa={dados.meta_mes} />
         )}
 
-        <div className="relative grid min-h-0 flex-1 grid-cols-10 gap-3">
-          {colunas.map(({ coluna, lista }) => {
+        <div className="relative grid min-h-0 flex-1 grid-cols-9 gap-3">
+          {colunas.map(({ coluna, lista: pedidosDaColuna }) => {
+            // Na coluna "Recebido" entram também os orçamentos da AT, junto dos pedidos do CRM.
+            const itens: ItemColuna[] = [
+              ...pedidosDaColuna.map((p): ItemColuna => ({ chave: `p${p.numero}`, desde: p.desde, pedido: p })),
+              ...(coluna.chave === 'enviado'
+                ? orcamentos.map((o): ItemColuna => ({ chave: `o${o.numero_os}`, desde: o.created_at, orcamento: o }))
+                : []),
+            ]
+            if (coluna.chave === 'enviado') itens.sort((a, b) => a.desde.localeCompare(b.desde))
             const max =
               coluna.chave === 'devolvido' ||
               coluna.chave === 'faturado' ||
@@ -680,7 +733,7 @@ export function TvPage() {
               coluna.chave === 'em_transferencia'
                 ? MAX_CARDS_DEVOLVIDOS
                 : MAX_CARDS
-            const paginas = Math.max(Math.ceil(lista.length / max), 1)
+            const paginas = Math.max(Math.ceil(itens.length / max), 1)
             const paginaAtual = pagina % paginas
             return (
             <section key={coluna.chave} className={`${PAINEL} flex min-h-0 flex-col overflow-hidden`}>
@@ -690,14 +743,18 @@ export function TvPage() {
                     {coluna.titulo}
                   </span>
                   <span className="min-w-[2.5rem] rounded-md bg-white/10 px-2 py-0.5 text-center text-2xl font-semibold tabular-nums text-white">
-                    {lista.length}
+                    {itens.length}
                   </span>
                 </h2>
                 <ul className="min-h-0 flex-1 space-y-2 overflow-hidden">
-                  {lista.slice(paginaAtual * max, paginaAtual * max + max).map((p) => (
-                    <Cartao key={p.numero} pedido={p} coluna={coluna} agora={agora} destaque={!!destaques[p.numero]} />
-                  ))}
-                  {lista.length === 0 && (
+                  {itens.slice(paginaAtual * max, paginaAtual * max + max).map((it) =>
+                    it.pedido ? (
+                      <Cartao key={it.chave} pedido={it.pedido} coluna={coluna} agora={agora} destaque={!!destaques[it.pedido.numero]} />
+                    ) : it.orcamento ? (
+                      <CardOrcamento key={it.chave} orcamento={it.orcamento} agora={agora} />
+                    ) : null
+                  )}
+                  {itens.length === 0 && (
                     <li className="py-6 text-center text-xl text-white/35">
                       {coluna.chave === 'devolvido' ? 'Nenhum devolvido 👏' : 'Nenhum pedido'}
                     </li>
@@ -705,7 +762,7 @@ export function TvPage() {
                 </ul>
                 {paginas > 1 && (
                   <p className="shrink-0 pt-1 text-center text-xl font-bold text-white/60">
-                    {paginaAtual + 1}/{paginas} · {lista.length} pedidos
+                    {paginaAtual + 1}/{paginas} · {itens.length} pedidos
                   </p>
                 )}
               </div>
@@ -713,34 +770,6 @@ export function TvPage() {
             )
           })}
 
-          <section className={`${PAINEL} flex min-h-0 flex-col overflow-hidden`}>
-            <div className="flex min-h-0 flex-1 flex-col p-2">
-              <h2 className="mb-2 flex shrink-0 items-center justify-between border-b border-white/10 px-1 pb-2 pt-1">
-                <span className="min-w-0 font-semibold leading-tight text-white text-base">Orçamentos AT para faturar</span>
-                <span className="min-w-[2.5rem] rounded-md bg-white/10 px-2 py-0.5 text-center text-2xl font-semibold tabular-nums text-white">
-                  {orcamentos.length}
-                </span>
-              </h2>
-              <ul className="min-h-0 flex-1 space-y-2 overflow-hidden">
-                {orcamentos.slice(0, MAX_CARDS).map((o) => (
-                  <li key={o.numero_os} className="rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-lg font-bold">{o.numero_os}</span>
-                      <span className="whitespace-nowrap text-lg font-bold tabular-nums text-sky-300">{formatCurrency(Number(o.total))}</span>
-                    </div>
-                    <p className="truncate text-base text-white/70">{o.cliente_nome}</p>
-                    <p className="text-sm text-white/45">há {haQuanto(o.created_at, agora).texto}</p>
-                  </li>
-                ))}
-                {orcamentos.length === 0 && (
-                  <li className="py-6 text-center text-xl text-white/35">Nenhum orçamento pendente</li>
-                )}
-              </ul>
-              {orcamentos.length > MAX_CARDS && (
-                <p className="shrink-0 pt-1 text-center text-xl font-bold text-white/60">+{orcamentos.length - MAX_CARDS} orçamentos</p>
-              )}
-            </div>
-          </section>
         </div>
 
         <footer className="relative mt-2 flex h-6 shrink-0 items-center justify-between text-sm text-white/40">
