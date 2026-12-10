@@ -14,6 +14,7 @@ import { BiPage } from './routes/diretor/BiPage'
 import { ProdutosPage } from './routes/diretor/ProdutosPage'
 import { UploadPage } from './routes/faturista/UploadPage'
 import { FaturistaPedidosPage } from './routes/faturista/PedidosPage'
+import { OrcamentosPage } from './routes/faturista/OrcamentosPage'
 import { VendedorPage } from './routes/vendedor/VendedorPage'
 import { VendedorPedidosPage } from './routes/vendedor/PedidosPage'
 import { LogisticaPage } from './routes/logistica/LogisticaPage'
@@ -160,6 +161,14 @@ export default function App() {
             element={
               <RequireRole role="faturista">
                 <FaturistaPedidosPage />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="/operacoes/orcamentos"
+            element={
+              <RequireRole role="faturista">
+                <OrcamentosPage />
               </RequireRole>
             }
           />

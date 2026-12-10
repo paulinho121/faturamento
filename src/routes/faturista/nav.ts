@@ -7,5 +7,6 @@ export function faturistaNavItems(profile: Profile | null, pedidosPendentes = 0)
     ...getModuleSwitcherItems(profile),
     { to: '/operacoes/pedidos', icon: 'note_add', label: 'Pedidos', badge: pedidosPendentes },
     { to: '/devolucoes', icon: 'assignment_return', label: 'Devoluções' },
+    { to: '/operacoes/orcamentos', icon: 'receipt_long', label: 'Orçamentos AT' },
   ]
 }
