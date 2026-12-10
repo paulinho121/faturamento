@@ -1,0 +1,293 @@
+// Ponte Assistência Técnica -> Faturamento. Guia: docs/INTEGRACAO_ASSISTENCIA_TECNICA.md.
+//
+//   POST  tipo "nfe_pecas"    XML procNFe autorizado (filial SP) entra em invoices
+//         tipo "nfse_servico" NFS-e entra no bloco "Observações do mês" (fora do KPI)
+//   GET   teste de conexão: confere segredo e configuração
+//
+// Roda com a service role key (ignora RLS de propósito: quem chama não é usuário do sistema).
+import type { VercelRequest, VercelResponse } from '@vercel/node'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { createHash, timingSafeEqual } from 'node:crypto'
+
+const CNPJ_SP = '05502390000383'
+const TIPO_SAIDA = 'Saída'
+const MEIO_PAGAMENTO = 'Não informado'
+const CODIGO_UNICIDADE = '23505'
+const LIMITE_CLIENTE = 200
+const LIMITE_OBSERVACAO = 1000
+const LIMITE_ID_EXTERNO = 100
+
+function segredoConfere(recebido: string | string[] | undefined, esperado: string): boolean {
+  if (typeof recebido !== 'string') return false
+  // Compara os hashes (tamanho fixo) pra timingSafeEqual não estourar com segredos de tamanhos diferentes.
+  const a = new Uint8Array(createHash('sha256').update(recebido).digest())
+  const b = new Uint8Array(createHash('sha256').update(esperado).digest())
+  return timingSafeEqual(a, b)
+}
+
+function lerBody(req: VercelRequest): Record<string, unknown> {
+  const bruto: unknown = req.body
+  if (typeof bruto === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(bruto)
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+    } catch {
+      return {}
+    }
+  }
+  return bruto && typeof bruto === 'object' ? (bruto as Record<string, unknown>) : {}
+}
+
+function texto(valor: unknown): string {
+  return typeof valor === 'string' ? valor.trim() : ''
+}
+
+// Conteúdo da primeira tag (com ou sem prefixo de namespace).
+function tag(xml: string, nome: string): string {
+  const m = new RegExp(`<(?:\\w+:)?${nome}>([^<]*)</(?:\\w+:)?${nome}>`).exec(xml)
+  return m ? m[1].trim() : ''
+}
+
+// Bloco XML inteiro de uma tag.
+function bloco(xml: string, nome: string): string {
+  const m = new RegExp(`<(?:\\w+:)?${nome}[\\s>][\\s\\S]*?</(?:\\w+:)?${nome}>`).exec(xml)
+  return m ? m[0] : ''
+}
+
+function escaparLike(valor: string): string {
+  return valor.replace(/[\\%_]/g, (c) => `\\${c}`)
+}
+
+type Resposta = { status: number; corpo: Record<string, unknown> }
+
+async function criarNfePecas(
+  supabase: SupabaseClient,
+  servicoProfileId: string,
+  body: Record<string, unknown>,
+  idExterno: string
+): Promise<Resposta> {
+  const b64 = texto(body.xml_base64).replace(/^data:[^,]*,/, '')
+  if (!b64) return { status: 400, corpo: { error: 'Campo "xml_base64" é obrigatório.' } }
+  const xml = Buffer.from(b64, 'base64').toString('utf8')
+
+  if (!/<(?:\w+:)?infNFe[\s>]/.test(xml)) return { status: 400, corpo: { error: 'O conteúdo não é uma NF-e (XML).' } }
+  const protocolo = bloco(xml, 'protNFe')
+  if (!protocolo) return { status: 400, corpo: { error: 'Falta o protocolo de autorização: envie o XML procNFe.' } }
+  const cStat = tag(protocolo, 'cStat')
+  if (cStat !== '100') return { status: 400, corpo: { error: `Nota não autorizada (cStat ${cStat || 'vazio'}).` } }
+
+  const chave = /Id="NFe(\d{44})"/.exec(xml)?.[1] ?? ''
+  if (!chave) return { status: 400, corpo: { error: 'Chave de acesso (44 dígitos) não encontrada no XML.' } }
+
+  const ide = bloco(xml, 'ide')
+  if (tag(ide, 'tpNF') !== '1') return { status: 400, corpo: { error: 'Só aceitamos NF-e de saída (tpNF 1).' } }
+  const numeroNf = tag(ide, 'nNF')
+  if (!numeroNf) return { status: 400, corpo: { error: 'nNF não encontrado no XML.' } }
+  const data = tag(ide, 'dhEmi').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) return { status: 400, corpo: { error: 'Data de emissão inválida no XML.' } }
+
+  const emit = bloco(xml, 'emit')
+  if (tag(emit, 'CNPJ') !== CNPJ_SP) {
+    return { status: 404, corpo: { error: 'CNPJ do emissor não é o da filial SP.' } }
+  }
+
+  const dest = bloco(xml, 'dest')
+  const cliente = tag(dest, 'xNome').slice(0, LIMITE_CLIENTE)
+  const uf = tag(dest, 'UF')
+  if (!cliente) return { status: 400, corpo: { error: 'Nome do destinatário não encontrado no XML.' } }
+  if (!/^[A-Z]{2}$/.test(uf)) return { status: 400, corpo: { error: 'UF do destinatário inválida no XML.' } }
+
+  const tot = bloco(xml, 'ICMSTot')
+  const valores = { vNF: tag(tot, 'vNF'), vICMS: tag(tot, 'vICMS'), vIPI: tag(tot, 'vIPI'), vFrete: tag(tot, 'vFrete'), vDifal: tag(tot, 'vICMSUFDest'), vFcp: tag(tot, 'vFCPUFDest') }
+  const numeros = Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v === '' ? 0 : Number(v)])) as Record<keyof typeof valores, number>
+  if (!Number.isFinite(numeros.vNF)) return { status: 400, corpo: { error: 'Valor total (vNF) inválido no XML.' } }
+
+  // Já existe essa NF (pela chave de acesso): não duplica.
+  const { data: existente, error: erroBusca } = await supabase
+    .from('invoices')
+    .select('numero_nf')
+    .eq('xml_chave_acesso', chave)
+    .maybeSingle()
+  if (erroBusca) return { status: 500, corpo: { error: `Erro ao consultar o banco: ${erroBusca.message}` } }
+  if (existente) {
+    return { status: 409, corpo: { error: 'Essa NF-e já consta no sistema.', duplicado: true, numero: existente.numero_nf } }
+  }
+
+  const { data: filial, error: erroFilial } = await supabase.from('filiais').select('id').eq('cnpj', CNPJ_SP).maybeSingle()
+  if (erroFilial || !filial) return { status: 500, corpo: { error: 'Filial SP não cadastrada no sistema.' } }
+
+  const { data: criada, error } = await supabase
+    .from('invoices')
+    .insert({
+      filial_id: filial.id,
+      filial_destino_id: null,
+      estado: uf,
+      numero_nf: numeroNf,
+      data_emissao: data,
+      tipo_operacao: TIPO_SAIDA,
+      modalidade_pagamento: 'Simples',
+      meio_pagamento: MEIO_PAGAMENTO,
+      parcelas: 1,
+      cliente,
+      valor: numeros.vNF,
+      valor_transferencia: 0,
+      valor_a_faturar: 0,
+      frete: numeros.vFrete,
+      valor_difal: numeros.vDifal,
+      valor_fcp: numeros.vFcp,
+      valor_icms: numeros.vICMS,
+      valor_ipi: numeros.vIPI,
+      afeta_faturamento: true,
+      excluida: false,
+      xml_raw: xml,
+      xml_chave_acesso: chave,
+      created_by: servicoProfileId,
+    })
+    .select('id')
+    .single()
+  if (error) {
+    if (error.code === CODIGO_UNICIDADE) {
+      return { status: 409, corpo: { error: `Já existe uma nota com o número ${numeroNf} nesta filial.`, duplicado: true, numero: numeroNf } }
+    }
+    return { status: 500, corpo: { error: `Erro ao gravar a nota: ${error.message}` } }
+  }
+
+  return {
+    status: 201,
+    corpo: { ok: true, tipo: 'nfe_pecas', numero: numeroNf, id: criada.id, id_externo: idExterno || null },
+  }
+}
+
+async function criarNfse(
+  supabase: SupabaseClient,
+  servicoProfileId: string,
+  body: Record<string, unknown>,
+  idExterno: string
+): Promise<Resposta> {
+  const numero = texto(body.numero)
+  if (!/^\d{1,12}$/.test(numero)) return { status: 400, corpo: { error: 'Campo "numero" deve ter só dígitos (até 12).' } }
+
+  const dataEmissao = texto(body.data_emissao)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dataEmissao) || Number.isNaN(Date.parse(`${dataEmissao}T00:00:00Z`))) {
+    return { status: 400, corpo: { error: 'Campo "data_emissao" deve estar no formato AAAA-MM-DD.' } }
+  }
+
+  const cliente = texto(body.cliente)
+  if (!cliente || cliente.length > LIMITE_CLIENTE) {
+    return { status: 400, corpo: { error: `Campo "cliente" é obrigatório (até ${LIMITE_CLIENTE} caracteres).` } }
+  }
+
+  const valorBruto = body.valor
+  const valor = typeof valorBruto === 'number' ? valorBruto : Number(texto(valorBruto))
+  if (!Number.isFinite(valor) || valor < 0) {
+    return { status: 400, corpo: { error: 'Campo "valor" deve ser um número não negativo (ex.: 1250.00).' } }
+  }
+
+  const observacao = texto(body.observacao)
+  if (observacao.length > LIMITE_OBSERVACAO) {
+    return { status: 400, corpo: { error: `Campo "observacao" passou de ${LIMITE_OBSERVACAO} caracteres.` } }
+  }
+
+  const ano = Number(dataEmissao.slice(0, 4))
+  const mes = Number(dataEmissao.slice(5, 7))
+
+  // Mesmo número no mesmo mês, ou mesmo id_externo (guardado no início da observação): já consta.
+  const { data: porNumero, error: erroNumero } = await supabase
+    .from('faturamento_observacoes')
+    .select('id')
+    .eq('ano', ano)
+    .eq('mes', mes)
+    .eq('tipo', 'nfse')
+    .eq('numero', numero)
+    .maybeSingle()
+  if (erroNumero) return { status: 500, corpo: { error: `Erro ao consultar o banco: ${erroNumero.message}` } }
+  if (porNumero) return { status: 409, corpo: { error: 'Essa NFS-e já consta no sistema.', duplicado: true, numero } }
+
+  if (idExterno) {
+    const { data: porId, error: erroId } = await supabase
+      .from('faturamento_observacoes')
+      .select('numero')
+      .eq('tipo', 'nfse')
+      .like('observacao', `[AT ${escaparLike(idExterno)}]%`)
+      .maybeSingle()
+    if (erroId) return { status: 500, corpo: { error: `Erro ao consultar o banco: ${erroId.message}` } }
+    if (porId) return { status: 409, corpo: { error: 'Essa NFS-e já consta no sistema.', duplicado: true, numero: porId.numero } }
+  }
+
+  const marca = idExterno ? `[AT ${idExterno}]` : ''
+  const textoObservacao = [marca, observacao].filter(Boolean).join(' ') || null
+
+  const { error } = await supabase.from('faturamento_observacoes').insert({
+    ano,
+    mes,
+    tipo: 'nfse',
+    numero,
+    cliente,
+    data_emissao: dataEmissao,
+    valor: Math.round(valor * 100) / 100,
+    observacao: textoObservacao,
+    created_by: servicoProfileId,
+  })
+  if (error) {
+    if (error.code === CODIGO_UNICIDADE) {
+      return { status: 409, corpo: { error: 'Essa NFS-e já consta no sistema.', duplicado: true, numero } }
+    }
+    return { status: 500, corpo: { error: `Erro ao gravar a NFS-e: ${error.message}` } }
+  }
+
+  return { status: 201, corpo: { ok: true, tipo: 'nfse_servico', numero, id_externo: idExterno || null } }
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    res.setHeader('Allow', 'GET, POST')
+    res.status(405).json({ error: 'Use POST (enviar nota) ou GET (testar a conexão).' })
+    return
+  }
+
+  const secretEsperado = process.env.AT_WEBHOOK_SECRET
+  if (!secretEsperado || !segredoConfere(req.headers['x-webhook-secret'], secretEsperado)) {
+    res.status(401).json({ error: 'Segredo do webhook ausente ou inválido (header x-webhook-secret).' })
+    return
+  }
+
+  const supabaseUrl = process.env.VITE_SUPABASE_URL
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  // Usuário que aparece como criador das notas. Reaproveita o da integração do CRM se não houver um próprio.
+  const servicoProfileId = process.env.AT_SERVICE_PROFILE_ID || process.env.CRM_SERVICE_PROFILE_ID
+  if (!supabaseUrl || !serviceRoleKey || !servicoProfileId) {
+    res.status(500).json({ error: 'Integração não configurada no servidor (variáveis de ambiente ausentes).' })
+    return
+  }
+
+  const supabase = createClient(supabaseUrl, serviceRoleKey)
+
+  if (req.method === 'GET') {
+    const { data: servico, error } = await supabase.from('profiles').select('id').eq('id', servicoProfileId).maybeSingle()
+    if (error || !servico) {
+      res.status(500).json({ error: 'O usuário de serviço configurado não existe no sistema.' })
+      return
+    }
+    res.status(200).json({ ok: true })
+    return
+  }
+
+  const body = lerBody(req)
+  const tipo = texto(body.tipo)
+  const idExterno = texto(body.id_externo)
+  if (idExterno.length > LIMITE_ID_EXTERNO) {
+    res.status(400).json({ error: `Campo "id_externo" passou de ${LIMITE_ID_EXTERNO} caracteres.` })
+    return
+  }
+
+  let resultado: Resposta
+  try {
+    if (tipo === 'nfe_pecas') resultado = await criarNfePecas(supabase, servicoProfileId, body, idExterno)
+    else if (tipo === 'nfse_servico') resultado = await criarNfse(supabase, servicoProfileId, body, idExterno)
+    else resultado = { status: 400, corpo: { error: 'Campo "tipo" deve ser "nfe_pecas" ou "nfse_servico".' } }
+  } catch (e) {
+    console.log(`[assistencia-nota] erro: ${e instanceof Error ? e.message : 'desconhecido'}`)
+    resultado = { status: 500, corpo: { error: 'Erro inesperado ao processar a nota.' } }
+  }
+  res.status(resultado.status).json(resultado.corpo)
+}
