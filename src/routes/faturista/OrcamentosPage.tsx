@@ -5,14 +5,15 @@ import { useAuth } from '../../auth/AuthContext'
 import { supabase } from '../../lib/supabaseClient'
 import { formatCurrency, formatDate, formatDateTime } from '../../lib/format'
 import { useToast } from '../../ui/ToastContext'
+import { nomeArquivoSeguro } from '../../lib/storage'
 import { faturistaNavItems } from './nav'
 
-// Orçamentos de OS enviados pela Assistência Técnica que ainda não foram faturados (pendentes ou devolvidos).
+// Orçamentos de OS da Assistência Técnica: pendentes, devolvidos, e faturados ainda sem o XML da NF.
 interface OrcamentoPendente {
   id: string
   id_externo: string
   numero_os: string
-  status: 'pendente' | 'devolvido'
+  status: 'pendente' | 'devolvido' | 'faturado'
   etapa: 'enviado' | 'em_processo'
   cliente_nome: string
   equipamento_modelo: string | null
@@ -21,8 +22,17 @@ interface OrcamentoPendente {
   total: number
   created_at: string
   devolvido_motivo: string | null
+  nf_numero: string | null
+  xml_path: string | null
   arquivo_path: string | null
   arquivo_nome: string | null
+}
+
+// Lê o número da NF do XML (nNF) e confirma que é uma NF-e de saída.
+function lerNumeroNfDoXml(texto: string): string | null {
+  if (!/<(?:\w+:)?infNFe[\s>]/.test(texto)) return null
+  const m = /<(?:\w+:)?nNF>\s*([^<]+?)\s*<\/(?:\w+:)?nNF>/.exec(texto)
+  return m ? m[1] : null
 }
 
 // Ação aberta na linha: pede o motivo (devolver) ou o número da NF (faturar).
@@ -55,9 +65,9 @@ export function OrcamentosPage() {
     const { data, error } = await supabase
       .from('assistencia_orcamentos')
       .select(
-        'id, id_externo, numero_os, status, etapa, cliente_nome, equipamento_modelo, equipamento_serie, data_aprovacao, total, created_at, devolvido_motivo, arquivo_path, arquivo_nome'
+        'id, id_externo, numero_os, status, etapa, cliente_nome, equipamento_modelo, equipamento_serie, data_aprovacao, total, created_at, devolvido_motivo, nf_numero, xml_path, arquivo_path, arquivo_nome'
       )
-      .in('status', ['pendente', 'devolvido'])
+      .or('status.in.(pendente,devolvido),and(status.eq.faturado,xml_path.is.null)')
       .order('created_at', { ascending: false })
     if (error) {
       push('error', `Erro ao carregar os orçamentos: ${error.message}`)
@@ -95,6 +105,45 @@ export function OrcamentosPage() {
   function confirmarAcao(o: OrcamentoPendente) {
     if (!acao || acao.id !== o.id) return
     void executarAcao(o.id, acao.tipo, valor.trim())
+  }
+
+  // Anexa o XML da NF emitida. Confere se o nNF do XML é o número informado no faturamento.
+  async function anexarXml(o: OrcamentoPendente, arquivo: File) {
+    setEnviando(true)
+    try {
+      const texto = await arquivo.text()
+      const nNF = lerNumeroNfDoXml(texto)
+      if (!nNF) {
+        push('error', 'Este arquivo não é uma NF-e (XML).')
+        return
+      }
+      if (o.nf_numero && nNF !== o.nf_numero) {
+        push('error', `O XML é da NF ${nNF}, mas o orçamento está faturado com a NF ${o.nf_numero}.`)
+        return
+      }
+      const caminho = `orcamentos-at/${nomeArquivoSeguro(o.id_externo)}/${Date.now()}-${nomeArquivoSeguro(arquivo.name)}`
+      const { error: erroUpload } = await supabase.storage
+        .from('pedidos')
+        .upload(caminho, arquivo, { contentType: 'application/xml' })
+      if (erroUpload) {
+        push('error', `Erro ao enviar o XML: ${erroUpload.message}`)
+        return
+      }
+      const { error } = await supabase.rpc('orcamento_at_anexar_xml', {
+        p_id: o.id,
+        p_path: caminho,
+        p_nome: arquivo.name,
+      })
+      if (error) {
+        await supabase.storage.from('pedidos').remove([caminho])
+        push('error', error.message)
+        return
+      }
+      push('success', 'XML anexado ao orçamento.')
+      void carregar()
+    } finally {
+      setEnviando(false)
+    }
   }
 
   return (
@@ -144,7 +193,9 @@ export function OrcamentosPage() {
                         {formatCurrency(o.total)}
                       </td>
                       <td className="py-xs pr-md font-body-md text-body-md">
-                        {o.status === 'devolvido' ? (
+                        {o.status === 'faturado' ? (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-800">Faturado · NF {o.nf_numero}</span>
+                        ) : o.status === 'devolvido' ? (
                           <span className="rounded-full bg-rose-100 px-2 py-0.5 text-rose-800" title={o.devolvido_motivo ?? ''}>
                             Devolvido ao técnico
                           </span>
@@ -171,6 +222,22 @@ export function OrcamentosPage() {
                         )}
                       </td>
                       <td className="py-xs pr-md font-body-md text-body-md">
+                        {o.status === 'faturado' && (
+                          <label className="inline-flex cursor-pointer items-center rounded-md bg-primary px-sm py-xs text-on-primary hover:opacity-90">
+                            Anexar XML da NF
+                            <input
+                              type="file"
+                              accept=".xml,text/xml,application/xml"
+                              className="hidden"
+                              disabled={enviando}
+                              onChange={(e) => {
+                                const arquivo = e.target.files?.[0]
+                                e.target.value = ''
+                                if (arquivo) void anexarXml(o, arquivo)
+                              }}
+                            />
+                          </label>
+                        )}
                         {o.status === 'pendente' && (
                           <div className="flex flex-wrap gap-xs">
                             {o.etapa === 'enviado' && (

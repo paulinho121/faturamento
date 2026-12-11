@@ -155,6 +155,32 @@ Regras:
 
 Qualquer erro vem como `{ "error": "mensagem em português" }`.
 
+### 6. Buscar o XML da NF de um orçamento faturado
+Depois que o nosso faturista emite a NF do orçamento e anexa o XML, vocês conseguem buscar o arquivo pelo `id_externo`:
+
+```bash
+curl "https://faturamentomcit.vercel.app/api/assistencia-nota?id_externo=OS-2026-0262-ORC" \
+  -H "x-webhook-secret: $FATURAMENTO_AT_SECRET"
+```
+
+Resposta `200`:
+```json
+{
+  "ok": true,
+  "id_externo": "OS-2026-0262-ORC",
+  "numero_os": "OS-2026-0262",
+  "status": "faturado",
+  "nf_numero": "1234",
+  "xml_nome": "nfe-1234.xml",
+  "xml_base64": "PD94bWwgdmVyc2lvbj0iMS4wIj8+..."
+}
+```
+
+- `xml_base64` é o XML da NF-e, em base64. Decodifiquem para salvar o arquivo.
+- `404` com `"anexado": false`: o orçamento ainda não está faturado ou o XML ainda não foi anexado. Tentem depois.
+- `404` com `"error": "Orçamento não encontrado."`: o `id_externo` não existe no nosso sistema.
+- `401`: segredo errado.
+
 ## Regras importantes
 
 - **Duplicidade:** o sistema trava pelo `id_externo` e, no caso da NF-e, pela chave de acesso (44 dígitos). Repetir a mesma chamada responde `409` e não cria nada.

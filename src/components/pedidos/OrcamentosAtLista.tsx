@@ -16,6 +16,7 @@ export interface OrcamentoAt {
   arquivo_path: string | null
   arquivo_nome: string | null
   nf_numero: string | null
+  xml_path: string | null
   devolvido_motivo: string | null
   created_at: string
   updated_at: string
@@ -87,6 +88,7 @@ export function OrcamentosAtLista({
               <span className={`rounded-full px-2.5 py-0.5 font-label-md text-label-md ${ESTILO_STATUS[o.status]}`}>
                 {o.status === 'pendente' && o.etapa === 'em_processo' ? 'Em processo' : ROTULO_STATUS[o.status]}
                 {o.status === 'faturado' && o.nf_numero ? ` · NF ${o.nf_numero}` : ''}
+                {o.status === 'faturado' ? (o.xml_path ? ' · XML anexado' : ' · XML pendente') : ''}
               </span>
               {o.arquivo_path ? (
                 <button

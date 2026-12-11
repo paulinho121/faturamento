@@ -4,6 +4,7 @@
 //         tipo "nfse_servico" NFS-e entra no bloco "Observações do mês" (fora do KPI)
 //         tipo "orcamento"    orçamento aprovado da OS vai para assistencia_orcamentos (pendente de faturar)
 //   GET   teste de conexão: confere segredo e configuração
+//         GET ?id_externo=... devolve o XML da NF anexado ao orçamento (xml_base64)
 //
 // Roda com a service role key (ignora RLS de propósito: quem chama não é usuário do sistema).
 import type { VercelRequest, VercelResponse } from '@vercel/node'
@@ -455,6 +456,38 @@ async function criarOrcamento(
   return { status: 201, corpo: { ok: true, tipo: 'orcamento', id_externo: idExterno, total: linha.total, atualizado: false } }
 }
 
+// Consulta do XML da NF anexado pelo faturista (a AT busca do lado dela).
+async function buscarXmlOrcamento(supabase: SupabaseClient, idExterno: string): Promise<Resposta> {
+  const { data: orc, error } = await supabase
+    .from('assistencia_orcamentos')
+    .select('id_externo, numero_os, status, nf_numero, xml_path, xml_nome')
+    .eq('id_externo', idExterno)
+    .maybeSingle()
+  if (error) return { status: 500, corpo: { error: `Erro ao consultar o banco: ${error.message}` } }
+  if (!orc) return { status: 404, corpo: { error: 'Orçamento não encontrado.' } }
+  if (!orc.xml_path) {
+    return { status: 404, corpo: { error: 'XML ainda não anexado a este orçamento.', anexado: false, status: orc.status } }
+  }
+
+  const { data: arquivo, error: erroArquivo } = await supabase.storage.from('pedidos').download(orc.xml_path)
+  if (erroArquivo || !arquivo) {
+    return { status: 500, corpo: { error: `Erro ao ler o XML: ${erroArquivo?.message ?? 'arquivo não encontrado'}` } }
+  }
+  const xmlBase64 = Buffer.from(await arquivo.arrayBuffer()).toString('base64')
+  return {
+    status: 200,
+    corpo: {
+      ok: true,
+      id_externo: orc.id_externo,
+      numero_os: orc.numero_os,
+      status: orc.status,
+      nf_numero: orc.nf_numero,
+      xml_nome: orc.xml_nome,
+      xml_base64: xmlBase64,
+    },
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST' && req.method !== 'GET') {
     res.setHeader('Allow', 'GET, POST')
@@ -480,6 +513,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const supabase = createClient(supabaseUrl, serviceRoleKey)
 
   if (req.method === 'GET') {
+    // GET ...?id_externo=OS-... devolve o XML anexado do orçamento. Sem id_externo, é só o teste de conexão.
+    const consulta = typeof req.query.id_externo === 'string' ? req.query.id_externo.trim() : ''
+    if (consulta) {
+      try {
+        const r = await buscarXmlOrcamento(supabase, consulta)
+        res.status(r.status).json(r.corpo)
+      } catch (e) {
+        console.log(`[assistencia-nota] erro na consulta: ${e instanceof Error ? e.message : 'desconhecido'}`)
+        res.status(500).json({ error: 'Erro inesperado ao consultar o orçamento.' })
+      }
+      return
+    }
     const { data: servico, error } = await supabase.from('profiles').select('id').eq('id', servicoProfileId).maybeSingle()
     if (error || !servico) {
       res.status(500).json({ error: 'O usuário de serviço configurado não existe no sistema.' })
