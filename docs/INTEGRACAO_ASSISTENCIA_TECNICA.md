@@ -177,7 +177,24 @@ Resposta `200`:
 ```
 
 - `xml_base64` é o XML da NF-e, em base64. Decodifiquem para salvar o arquivo.
-- `404` com `"anexado": false`: o orçamento ainda não está faturado ou o XML ainda não foi anexado. Tentem depois.
+- `404` com `"anexado": false`: o orçamento ainda não está faturado ou o XML ainda não foi anexado. Tentem depois. O campo `status` mostra em que etapa está (`pendente`, `em_processo`, etc.).
+
+#### Devolução ao técnico
+Quando o faturista devolve o orçamento para edição, a mesma consulta responde `200` com:
+```json
+{
+  "ok": true,
+  "id_externo": "OS-2026-0262-ORC",
+  "numero_os": "OS-2026-0262",
+  "status": "devolvido",
+  "motivo": "texto digitado pelo faturista",
+  "devolvido_em": "2026-12-11T14:30:00+00:00"
+}
+```
+
+- `motivo` pode vir `null` se o faturista não tiver escrito nada.
+- Depois que o técnico corrige e reenvia por `POST` com o mesmo `id_externo`, a consulta volta a mostrar `status: "pendente"` (com `404` e `"anexado": false`).
+- Se o orçamento já estiver faturado com XML, o `status` é `faturado` e vale a faturação, não a devolução.
 - `404` com `"error": "Orçamento não encontrado."`: o `id_externo` não existe no nosso sistema.
 - `401`: segredo errado.
 

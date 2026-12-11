@@ -460,11 +460,25 @@ async function criarOrcamento(
 async function buscarXmlOrcamento(supabase: SupabaseClient, idExterno: string): Promise<Resposta> {
   const { data: orc, error } = await supabase
     .from('assistencia_orcamentos')
-    .select('id_externo, numero_os, status, nf_numero, xml_path, xml_nome')
+    .select('id_externo, numero_os, status, nf_numero, xml_path, xml_nome, devolvido_motivo, devolvido_em')
     .eq('id_externo', idExterno)
     .maybeSingle()
   if (error) return { status: 500, corpo: { error: `Erro ao consultar o banco: ${error.message}` } }
   if (!orc) return { status: 404, corpo: { error: 'Orçamento não encontrado.' } }
+  // Devolvido ao técnico para edição: a AT lê status e motivo nesta consulta.
+  if (orc.status === 'devolvido') {
+    return {
+      status: 200,
+      corpo: {
+        ok: true,
+        id_externo: orc.id_externo,
+        numero_os: orc.numero_os,
+        status: 'devolvido',
+        motivo: orc.devolvido_motivo,
+        devolvido_em: orc.devolvido_em,
+      },
+    }
+  }
   if (!orc.xml_path) {
     return { status: 404, corpo: { error: 'XML ainda não anexado a este orçamento.', anexado: false, status: orc.status } }
   }
