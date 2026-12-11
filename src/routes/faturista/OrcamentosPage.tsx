@@ -18,6 +18,8 @@ interface OrcamentoPendente {
   data_aprovacao: string | null
   total: number
   created_at: string
+  arquivo_path: string | null
+  arquivo_nome: string | null
 }
 
 export function OrcamentosPage() {
@@ -26,11 +28,24 @@ export function OrcamentosPage() {
   const [orcamentos, setOrcamentos] = useState<OrcamentoPendente[]>([])
   const [loading, setLoading] = useState(true)
 
+  // PDF do orçamento (bucket "pedidos"): link temporário para o faturista emitir a NF.
+  const abrirPdf = useCallback(
+    async (path: string) => {
+      const { data, error } = await supabase.storage.from('pedidos').createSignedUrl(path, 300)
+      if (error || !data) {
+        push('error', `Não foi possível abrir o PDF${error ? `: ${error.message}` : '.'}`)
+        return
+      }
+      window.open(data.signedUrl, '_blank', 'noopener')
+    },
+    [push]
+  )
+
   const carregar = useCallback(async () => {
     setLoading(true)
     const { data, error } = await supabase
       .from('assistencia_orcamentos')
-      .select('id, id_externo, numero_os, cliente_nome, equipamento_modelo, equipamento_serie, data_aprovacao, total, created_at')
+      .select('id, id_externo, numero_os, cliente_nome, equipamento_modelo, equipamento_serie, data_aprovacao, total, created_at, arquivo_path, arquivo_nome')
       .eq('status', 'pendente')
       .order('created_at', { ascending: false })
     if (error) {
@@ -79,6 +94,7 @@ export function OrcamentosPage() {
                   <th className="py-xs pr-md font-label-md text-label-md text-on-surface-variant">Aprovado em</th>
                   <th className="py-xs pr-md font-label-md text-label-md text-on-surface-variant">Recebido em</th>
                   <th className="py-xs pr-md text-right font-label-md text-label-md text-on-surface-variant">Total</th>
+                  <th className="py-xs pr-md font-label-md text-label-md text-on-surface-variant">PDF</th>
                 </tr>
               </thead>
               <tbody>
@@ -97,6 +113,22 @@ export function OrcamentosPage() {
                     </td>
                     <td className="py-xs pr-md text-right font-body-md text-body-md tabular-nums text-on-surface">
                       {formatCurrency(o.total)}
+                    </td>
+                    <td className="py-xs pr-md font-body-md text-body-md">
+                      {o.arquivo_path ? (
+                        <button
+                          type="button"
+                          onClick={() => void abrirPdf(o.arquivo_path!)}
+                          className="rounded-md border border-outline-variant px-sm py-xs text-on-surface hover:bg-surface-container"
+                          title={o.arquivo_nome ?? 'Abrir PDF'}
+                        >
+                          Abrir PDF
+                        </button>
+                      ) : (
+                        <span className="text-on-surface-variant" title="Enviado antes do PDF ser obrigatório">
+                          sem PDF
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}

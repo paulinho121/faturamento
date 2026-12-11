@@ -19,6 +19,7 @@ const LIMITE_OBSERVACAO = 1000
 const LIMITE_ID_EXTERNO = 100
 const LIMITE_TEXTO = 200
 const LIMITE_PECAS = 200
+const LIMITE_PDF_BYTES = 4 * 1024 * 1024
 
 function segredoConfere(recebido: string | string[] | undefined, esperado: string): boolean {
   if (typeof recebido !== 'string') return false
@@ -241,6 +242,15 @@ async function criarNfse(
   return { status: 201, corpo: { ok: true, tipo: 'nfse_servico', numero, id_externo: idExterno || null } }
 }
 
+// Mesma lógica de src/lib/storage.ts (o Storage recusa acentos e espaços na chave do arquivo).
+function nomeArquivoSeguro(nome: string): string {
+  const semAcento = nome.normalize('NFD').replace(/[̀-ͯ]/g, '')
+  const partes = semAcento.split('.')
+  const extensao = partes.length > 1 ? `.${partes.pop()!.replace(/[^A-Za-z0-9]/g, '').toLowerCase()}` : ''
+  const base = partes.join('.').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'arquivo'
+  return `${base}${extensao}`
+}
+
 function objeto(valor: unknown): Record<string, unknown> {
   return valor && typeof valor === 'object' && !Array.isArray(valor) ? (valor as Record<string, unknown>) : {}
 }
@@ -335,8 +345,25 @@ async function criarOrcamento(
     return invalido(`Campo "observacao" passou de ${LIMITE_OBSERVACAO} caracteres.`)
   }
 
+  // PDF do orçamento: o faturista baixa para emitir a NF. Mesmo formato do CRM (arquivo_nome + arquivo_base64).
+  const arquivoNome = texto(body.arquivo_nome)
+  if (!arquivoNome || arquivoNome.length > LIMITE_TEXTO) {
+    return invalido(`Campo "arquivo_nome" é obrigatório (até ${LIMITE_TEXTO} caracteres), ex.: "orcamento-OS-2026-0261.pdf".`)
+  }
+  const base64Bruto = typeof body.arquivo_base64 === 'string' ? body.arquivo_base64 : ''
+  const base64Puro = base64Bruto.replace(/^data:application\/pdf;base64,/, '').replace(/\s+/g, '')
+  if (!base64Puro) return invalido('Campo "arquivo_base64" é obrigatório: envie o PDF do orçamento.')
+  const pdf = Buffer.from(base64Puro, 'base64')
+  if (pdf.length === 0 || pdf.subarray(0, 4).toString('latin1') !== '%PDF') {
+    return invalido('O arquivo enviado não é um PDF válido.')
+  }
+  if (pdf.length > LIMITE_PDF_BYTES) return invalido('O PDF passa de 4 MB.')
+  const caminho = `orcamentos-at/${nomeArquivoSeguro(idExterno)}/${Date.now()}-${nomeArquivoSeguro(arquivoNome)}`
+
   const linha = {
     id_externo: idExterno,
+    arquivo_nome: arquivoNome,
+    arquivo_path: caminho,
     numero_os: numeroOs,
     data_aprovacao: dataAprovacao || null,
     tipo_servico: texto(body.tipo_servico) || null,
@@ -354,12 +381,13 @@ async function criarOrcamento(
     frete_valor: freteValor,
     total: centavos(total) / 100,
     observacao: observacao || null,
-    payload: body,
+    // O PDF fica no Storage; o JSON guardado não repete o base64.
+    payload: { ...body, arquivo_base64: '[PDF guardado no Storage]' },
   }
 
   const { data: existente, error: erroBusca } = await supabase
     .from('assistencia_orcamentos')
-    .select('id, status')
+    .select('id, status, arquivo_path')
     .eq('id_externo', idExterno)
     .maybeSingle()
   if (erroBusca) return { status: 500, corpo: { error: `Erro ao consultar o banco: ${erroBusca.message}` } }
@@ -371,12 +399,23 @@ async function criarOrcamento(
     }
   }
 
+  // Só agora o PDF vai para o Storage: se o orçamento for recusado antes, nada fica para trás.
+  const { error: erroUpload } = await supabase.storage.from('pedidos').upload(caminho, pdf, { contentType: 'application/pdf' })
+  if (erroUpload) return { status: 500, corpo: { error: `Erro ao enviar o PDF: ${erroUpload.message}` } }
+
   if (existente) {
     const { error } = await supabase
       .from('assistencia_orcamentos')
       .update({ ...linha, updated_at: new Date().toISOString() })
       .eq('id', existente.id)
-    if (error) return { status: 500, corpo: { error: `Erro ao atualizar o orçamento: ${error.message}` } }
+    if (error) {
+      await supabase.storage.from('pedidos').remove([caminho])
+      return { status: 500, corpo: { error: `Erro ao atualizar o orçamento: ${error.message}` } }
+    }
+    // Revisão com PDF novo: apaga o PDF anterior.
+    if (existente.arquivo_path && existente.arquivo_path !== caminho) {
+      await supabase.storage.from('pedidos').remove([existente.arquivo_path])
+    }
     return { status: 200, corpo: { ok: true, tipo: 'orcamento', id_externo: idExterno, total: linha.total, atualizado: true } }
   }
 
@@ -384,6 +423,7 @@ async function criarOrcamento(
     .from('assistencia_orcamentos')
     .insert({ ...linha, status: 'pendente', created_by: servicoProfileId })
   if (error) {
+    await supabase.storage.from('pedidos').remove([caminho])
     if (error.code === CODIGO_UNICIDADE) {
       return { status: 409, corpo: { error: 'Este orçamento já consta no sistema.', duplicado: true } }
     }

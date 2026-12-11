@@ -111,13 +111,17 @@ Enviar **depois que o cliente aprovar** o orçamento. Ele fica registrado como *
   "mao_de_obra": { "descricao": "Troca da fonte e testes", "valor": 20.00 },
   "frete": { "metodo": "Retirada no local", "valor": 0 },
   "total": 910.00,
-  "observacao": "texto livre, até 1000 caracteres"
+  "observacao": "texto livre, até 1000 caracteres",
+  "arquivo_nome": "orcamento-OS-2026-0260.pdf",
+  "arquivo_base64": "JVBERi0xLjQK..."
 }
 ```
 
 | Campo | Obrigatório | Descrição |
 |---|---|---|
 | `tipo` | sim | `"orcamento"` |
+| `arquivo_nome` | **sim** | Nome do PDF do orçamento, ex.: `orcamento-OS-2026-0260.pdf` (até 200 caracteres) |
+| `arquivo_base64` | **sim** | **PDF do orçamento** gerado pelo sistema de vocês, em base64 (pode vir com o prefixo `data:application/pdf;base64,`). Até 4 MB. Sem PDF, o orçamento é recusado (400) |
 | `id_externo` | sim | Use `OS-<número>-ORC` (até 100 caracteres) |
 | `numero_os` | sim | Número da OS (até 200 caracteres) |
 | `cliente.nome` | sim | Nome do cliente (até 200 caracteres) |
@@ -133,6 +137,7 @@ Regras:
 - O `total` precisa bater com a soma: peças (quantidade × valor unitário, menos o desconto) + mão de obra + frete. Diferença maior que R$ 0,01 retorna `400` com a soma calculada.
 - **Reenvio com o mesmo `id_externo`** (orçamento revisado) substitui o anterior, **enquanto ele estiver pendente**. Responde `200` com `"atualizado": true`.
 - Depois de **faturado** ou **cancelado** no nosso sistema, o orçamento não aceita mais alteração: responde `409`.
+- O **PDF é obrigatório** em todo envio, inclusive na revisão. É ele que o nosso faturista usa para emitir a NF-e. Na revisão, o PDF novo substitui o anterior.
 
 ### 5. Tratar a resposta
 | Código | Significado | O que a AT deve fazer |
