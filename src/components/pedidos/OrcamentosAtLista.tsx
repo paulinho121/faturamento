@@ -7,25 +7,30 @@ export interface OrcamentoAt {
   id: string
   id_externo: string
   numero_os: string
-  status: 'pendente' | 'faturado' | 'cancelado'
+  status: 'pendente' | 'devolvido' | 'faturado' | 'cancelado'
+  etapa: 'enviado' | 'em_processo'
   cliente_nome: string
   equipamento_modelo: string | null
   equipamento_serie: string | null
   total: number
   arquivo_path: string | null
   arquivo_nome: string | null
+  nf_numero: string | null
+  devolvido_motivo: string | null
   created_at: string
   updated_at: string
 }
 
 const ROTULO_STATUS: Record<OrcamentoAt['status'], string> = {
   pendente: 'Aguardando faturamento',
+  devolvido: 'Devolvido ao técnico',
   faturado: 'Faturado',
   cancelado: 'Cancelado',
 }
 
 const ESTILO_STATUS: Record<OrcamentoAt['status'], string> = {
   pendente: 'bg-amber-100 text-amber-800',
+  devolvido: 'bg-rose-100 text-rose-800',
   faturado: 'bg-emerald-100 text-emerald-800',
   cancelado: 'bg-surface-container-high text-on-surface-variant',
 }
@@ -80,7 +85,8 @@ export function OrcamentosAtLista({
             <div className="flex flex-wrap items-center justify-end gap-sm">
               <span className="font-body-md text-body-md tabular-nums text-on-surface">{formatCurrency(Number(o.total))}</span>
               <span className={`rounded-full px-2.5 py-0.5 font-label-md text-label-md ${ESTILO_STATUS[o.status]}`}>
-                {ROTULO_STATUS[o.status]}
+                {o.status === 'pendente' && o.etapa === 'em_processo' ? 'Em processo' : ROTULO_STATUS[o.status]}
+                {o.status === 'faturado' && o.nf_numero ? ` · NF ${o.nf_numero}` : ''}
               </span>
               {o.arquivo_path ? (
                 <button

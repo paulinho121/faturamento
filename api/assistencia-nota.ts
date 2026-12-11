@@ -387,15 +387,27 @@ async function criarOrcamento(
 
   const { data: existente, error: erroBusca } = await supabase
     .from('assistencia_orcamentos')
-    .select('id, status, arquivo_path')
+    .select('id, status, etapa, arquivo_path')
     .eq('id_externo', idExterno)
     .maybeSingle()
   if (erroBusca) return { status: 500, corpo: { error: `Erro ao consultar o banco: ${erroBusca.message}` } }
 
-  if (existente && existente.status !== 'pendente') {
+  // Faturado ou cancelado: não muda. Devolvido: o técnico corrigiu e reenvia (aceito). Pendente: substitui,
+  // exceto quando já está em processo na nossa equipe (aí só depois de uma devolução).
+  if (existente && existente.status !== 'pendente' && existente.status !== 'devolvido') {
     return {
       status: 409,
       corpo: { error: `Este orçamento já está ${existente.status}: não aceita alteração.`, duplicado: true, status: existente.status },
+    }
+  }
+  if (existente && existente.status === 'pendente' && existente.etapa === 'em_processo') {
+    return {
+      status: 409,
+      corpo: {
+        error: 'Este orçamento já está em processo na nossa equipe: peça a devolução para poder editar.',
+        duplicado: true,
+        status: 'em_processo',
+      },
     }
   }
 
@@ -406,7 +418,14 @@ async function criarOrcamento(
   if (existente) {
     const { error } = await supabase
       .from('assistencia_orcamentos')
-      .update({ ...linha, updated_at: new Date().toISOString() })
+      .update({
+        ...linha,
+        status: 'pendente',
+        etapa: 'enviado',
+        devolvido_motivo: null,
+        devolvido_em: null,
+        updated_at: new Date().toISOString(),
+      })
       .eq('id', existente.id)
     if (error) {
       await supabase.storage.from('pedidos').remove([caminho])
@@ -416,7 +435,10 @@ async function criarOrcamento(
     if (existente.arquivo_path && existente.arquivo_path !== caminho) {
       await supabase.storage.from('pedidos').remove([existente.arquivo_path])
     }
-    return { status: 200, corpo: { ok: true, tipo: 'orcamento', id_externo: idExterno, total: linha.total, atualizado: true } }
+    return {
+      status: 200,
+      corpo: { ok: true, tipo: 'orcamento', id_externo: idExterno, total: linha.total, atualizado: true, reenviado: existente.status === 'devolvido' },
+    }
   }
 
   const { error } = await supabase

@@ -137,6 +137,8 @@ Regras:
 - O `total` precisa bater com a soma: peças (quantidade × valor unitário, menos o desconto) + mão de obra + frete. Diferença maior que R$ 0,01 retorna `400` com a soma calculada.
 - **Reenvio com o mesmo `id_externo`** (orçamento revisado) substitui o anterior, **enquanto ele estiver pendente**. Responde `200` com `"atualizado": true`.
 - Depois de **faturado** ou **cancelado** no nosso sistema, o orçamento não aceita mais alteração: responde `409`.
+- Se o orçamento for **devolvido** para vocês (o motivo chega pelo nosso lado), corrijam e reenviem o mesmo `id_externo` com o PDF novo. Responde `200` com `"reenviado": true`.
+- Se o orçamento já estiver **em processo** na nossa equipe (sem devolução), o reenvio responde `409` com `"status": "em_processo"`. Peçam a devolução antes de editar.
 - O **PDF é obrigatório** em todo envio, inclusive na revisão. É ele que o nosso faturista usa para emitir a NF-e. Na revisão, o PDF novo substitui o anterior.
 
 ### 5. Tratar a resposta

@@ -76,7 +76,7 @@ export function DiretorPedidosPage() {
     // Orçamentos da Assistência Técnica (aba própria, fora do fluxo dos pedidos).
     const { data: orc } = await supabase
       .from('assistencia_orcamentos')
-      .select('id, id_externo, numero_os, status, cliente_nome, equipamento_modelo, equipamento_serie, total, arquivo_path, arquivo_nome, created_at, updated_at')
+      .select('id, id_externo, numero_os, status, etapa, cliente_nome, equipamento_modelo, equipamento_serie, total, arquivo_path, arquivo_nome, nf_numero, devolvido_motivo, created_at, updated_at')
       .order('created_at', { ascending: false })
       .limit(300)
     setOrcamentosAt(((orc as OrcamentoAt[] | null) ?? []).map((o) => ({ ...o, total: Number(o.total) })))
