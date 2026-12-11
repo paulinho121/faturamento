@@ -10,6 +10,7 @@ import { PedidoStatusBadge } from '../../components/pedidos/PedidoStatusBadge'
 import { PedidoHistoricoModal } from '../../components/pedidos/PedidoHistoricoModal'
 import { PedidoProgresso } from '../../components/pedidos/PedidoProgresso'
 import { EnviarPedidoCard } from '../../components/pedidos/EnviarPedidoCard'
+import { OrcamentosAtLista, type OrcamentoAt } from '../../components/pedidos/OrcamentosAtLista'
 import { formatNumeroPedido } from '../../components/pedidos/pedidoUtils'
 import { diretorNavItems } from './nav'
 import type { Pedido } from '../../types/domain'
@@ -20,7 +21,7 @@ function combinaComBusca(busca: string, ...campos: (string | null | undefined)[]
   return campos.some((campo) => campo?.toLowerCase().includes(alvo))
 }
 
-type Aba = 'todos' | 'pendentes' | 'pre_venda' | 'devolvidos' | 'faturados' | 'cancelados'
+type Aba = 'todos' | 'pendentes' | 'pre_venda' | 'devolvidos' | 'faturados' | 'cancelados' | 'orcamentos_at'
 
 // Diretor acompanha todo mundo (sem aprovar, devolver, avançar etapa ou
 // faturar, que são ações do financeiro/faturista) e, se ele próprio também
@@ -35,6 +36,7 @@ export function DiretorPedidosPage() {
   const [meuVendedorId, setMeuVendedorId] = useState<string | null>(null)
 
   const [pedidos, setPedidos] = useState<Pedido[]>([])
+  const [orcamentosAt, setOrcamentosAt] = useState<OrcamentoAt[]>([])
   const [loading, setLoading] = useState(true)
   const [aba, setAba] = useState<Aba>('todos')
   const [busca, setBusca] = useState('')
@@ -71,7 +73,24 @@ export function DiretorPedidosPage() {
       .order('created_at', { ascending: false })
       .limit(300)
     if (!error) setPedidos((data as Pedido[]) ?? [])
+    // Orçamentos da Assistência Técnica (aba própria, fora do fluxo dos pedidos).
+    const { data: orc } = await supabase
+      .from('assistencia_orcamentos')
+      .select('id, id_externo, numero_os, status, cliente_nome, equipamento_modelo, equipamento_serie, total, arquivo_path, arquivo_nome, created_at, updated_at')
+      .order('created_at', { ascending: false })
+      .limit(300)
+    setOrcamentosAt(((orc as OrcamentoAt[] | null) ?? []).map((o) => ({ ...o, total: Number(o.total) })))
     setLoading(false)
+  }
+
+  // Abre o PDF do orçamento da AT (link temporário, bucket "pedidos").
+  async function handleAbrirPdfOrcamento(path: string) {
+    const { data, error } = await supabase.storage.from('pedidos').createSignedUrl(path, 300)
+    if (error || !data) {
+      push('error', `Não foi possível abrir o PDF${error ? `: ${error.message}` : '.'}`)
+      return
+    }
+    window.open(data.signedUrl, '_blank', 'noopener')
   }
 
   async function handleDownloadPedido(pedido: Pedido) {
@@ -118,7 +137,9 @@ export function DiretorPedidosPage() {
     devolvidos: pedidos.filter((p) => p.status === 'devolvido'),
     faturados: pedidos.filter((p) => p.status === 'faturado'),
     cancelados: pedidos.filter((p) => p.status === 'cancelado'),
+    orcamentos_at: [],
   }
+  const contagemAba = (chave: Aba) => (chave === 'orcamentos_at' ? orcamentosAt.length : pedidosPorAba[chave].length)
   const pedidosExibidos = pedidosPorAba[aba].filter((p) =>
     combinaComBusca(busca, formatNumeroPedido(p.numero), p.cliente, p.vendedores?.nome)
   )
@@ -149,6 +170,7 @@ export function DiretorPedidosPage() {
                 ['devolvidos', 'Devolvidos'],
                 ['faturados', 'Faturados'],
                 ['cancelados', 'Cancelados'],
+                ['orcamentos_at', 'Orçamentos AT'],
               ] as const
             ).map(([chave, label]) => (
               <button
@@ -160,7 +182,7 @@ export function DiretorPedidosPage() {
                 }`}
               >
                 {label}
-                {pedidosPorAba[chave].length > 0 && (
+                {contagemAba(chave) > 0 && (
                   <span
                     className={`rounded-full px-1.5 text-[11px] ${
                       aba === chave
@@ -170,7 +192,7 @@ export function DiretorPedidosPage() {
                           : 'bg-amber-100 text-amber-700'
                     }`}
                   >
-                    {pedidosPorAba[chave].length}
+                    {contagemAba(chave)}
                   </span>
                 )}
               </button>
@@ -185,7 +207,9 @@ export function DiretorPedidosPage() {
           />
         </div>
 
-        {loading ? (
+        {aba === 'orcamentos_at' ? (
+          <OrcamentosAtLista orcamentos={orcamentosAt} loading={loading} busca={busca} onAbrirPdf={handleAbrirPdfOrcamento} />
+        ) : loading ? (
           <div className="space-y-sm p-lg">
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
