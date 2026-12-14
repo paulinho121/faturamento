@@ -225,6 +225,7 @@ type ItemColuna = { chave: string; desde: string; pedido?: PainelPedido; orcamen
 
 // Orçamento da AT aguardando faturamento: mesmo formato do cartão do pedido, com selo próprio.
 function CardOrcamento({ orcamento, agora }: { orcamento: OrcamentoPendenteTv; agora: number }) {
+  if (orcamento.status === 'faturado') return <CardOrcamentoFaturado orcamento={orcamento} />
   const { texto, horas } = haQuanto(orcamento.created_at, agora)
   const progresso = Math.min(horas / LIMITE_HORAS, 1)
   const matiz = MATIZ_VERDE * (1 - progresso)
@@ -259,6 +260,28 @@ function CardOrcamento({ orcamento, agora }: { orcamento: OrcamentoPendenteTv; a
       <p className="mt-1 truncate text-2xl font-bold leading-tight text-white">{orcamento.cliente_nome}</p>
       <div className="flex items-baseline justify-between gap-2">
         <p className="min-w-0 truncate text-base text-white/55">Orçamento aprovado</p>
+        <span className="shrink-0 whitespace-nowrap text-base font-bold tabular-nums text-white/85">{formatCurrency(Number(orcamento.total))}</span>
+      </div>
+    </li>
+  )
+}
+
+// Orçamento da AT já faturado hoje: mostra o número da NF, como os pedidos faturados.
+function CardOrcamentoFaturado({ orcamento }: { orcamento: OrcamentoPendenteTv }) {
+  return (
+    <li className="rounded-lg border border-white/10 bg-white/[0.05] px-3 py-2" style={{ borderLeft: '5px solid #34d399' }}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5">
+          <span className="text-lg font-semibold tabular-nums text-white/55">{orcamento.numero_os}</span>
+          <span className="rounded-md bg-violet-400/20 px-1.5 py-0.5 text-sm font-bold tracking-wider text-violet-200">ORÇAMENTO AT</span>
+        </span>
+        <span className="whitespace-nowrap rounded-full bg-emerald-400/20 px-2.5 py-0.5 text-base font-bold text-emerald-200">
+          NF {orcamento.nf_numero ?? '—'}
+        </span>
+      </div>
+      <p className="mt-1 truncate text-2xl font-bold leading-tight text-white">{orcamento.cliente_nome}</p>
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="min-w-0 truncate text-base text-white/55">Faturado</p>
         <span className="shrink-0 whitespace-nowrap text-base font-bold tabular-nums text-white/85">{formatCurrency(Number(orcamento.total))}</span>
       </div>
     </li>
@@ -717,14 +740,23 @@ export function TvPage() {
 
         <div className="relative grid min-h-0 flex-1 grid-cols-9 gap-3">
           {colunas.map(({ coluna, lista: pedidosDaColuna }) => {
-            // Na coluna "Recebido" entram também os orçamentos da AT, junto dos pedidos do CRM.
+            // Na coluna "Recebido" entram os orçamentos pendentes da AT, junto dos pedidos do CRM.
+            // Na coluna "Faturados hoje" entram os orçamentos da AT faturados hoje.
             const itens: ItemColuna[] = [
               ...pedidosDaColuna.map((p): ItemColuna => ({ chave: `p${p.numero}`, desde: p.desde, pedido: p })),
               ...(coluna.chave === 'enviado'
-                ? orcamentos.map((o): ItemColuna => ({ chave: `o${o.numero_os}`, desde: o.created_at, orcamento: o }))
+                ? orcamentos
+                    .filter((o) => o.status !== 'faturado')
+                    .map((o): ItemColuna => ({ chave: `o${o.numero_os}`, desde: o.created_at, orcamento: o }))
+                : []),
+              ...(coluna.chave === 'faturado'
+                ? orcamentos
+                    .filter((o) => o.status === 'faturado')
+                    .map((o): ItemColuna => ({ chave: `o${o.numero_os}`, desde: o.faturado_em ?? o.created_at, orcamento: o }))
                 : []),
             ]
             if (coluna.chave === 'enviado') itens.sort((a, b) => a.desde.localeCompare(b.desde))
+            if (coluna.chave === 'faturado') itens.sort((a, b) => b.desde.localeCompare(a.desde))
             const max =
               coluna.chave === 'devolvido' ||
               coluna.chave === 'faturado' ||

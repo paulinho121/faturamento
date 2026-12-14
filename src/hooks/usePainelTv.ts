@@ -20,12 +20,16 @@ export interface UltimaNf {
   valor: number
 }
 
-// Orçamento da Assistência Técnica aguardando faturamento (função orcamentos_pendentes_tv).
+// Orçamento da Assistência Técnica (função orcamentos_pendentes_tv): pendente (coluna "Recebido")
+// ou faturado hoje (coluna "Faturados hoje", com o número da NF).
 export interface OrcamentoPendenteTv {
   numero_os: string
   cliente_nome: string
   total: number
   created_at: string
+  status: 'pendente' | 'faturado'
+  nf_numero: string | null
+  faturado_em: string | null
 }
 
 export interface PainelPedido {
