@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../auth/AuthContext'
-import { usePainelTv, type OrcamentoPendenteTv, type PainelPedido } from '../../hooks/usePainelTv'
+import { usePainelTv, type NotaFaturadaTv, type OrcamentoPendenteTv, type PainelPedido } from '../../hooks/usePainelTv'
 import { useAtualizacaoAutomatica } from '../../hooks/useAtualizacaoAutomatica'
 import { CorridaCavalinhos } from '../../components/tv/CorridaCavalinhos'
 import CelebracaoMetaTv, { DURACAO_CELEBRACAO_MS } from '../../components/tv/CelebracaoMetaTv'
@@ -221,7 +221,37 @@ function Barra({ pct, cor = 'bg-[#00b499]' }: { pct: number; cor?: string }) {
 }
 
 // Item de uma coluna: pedido do CRM/fluxo, ou orçamento da AT (só na coluna "Recebido").
-type ItemColuna = { chave: string; desde: string; pedido?: PainelPedido; orcamento?: OrcamentoPendenteTv }
+type ItemColuna = {
+  chave: string
+  desde: string
+  pedido?: PainelPedido
+  orcamento?: OrcamentoPendenteTv
+  nota?: NotaFaturadaTv
+}
+
+// Nota fiscal emitida hoje (importada por XML): cartão na coluna "Faturados hoje".
+function CardNota({ nota }: { nota: NotaFaturadaTv }) {
+  const hora = new Date(nota.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+  return (
+    <li className="rounded-lg border border-white/10 bg-white/[0.05] px-3 py-2" style={{ borderLeft: '5px solid #34d399' }}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5">
+          <span className="text-lg font-semibold tabular-nums text-white/55">NF {nota.numero_nf}</span>
+          <span className="rounded-md bg-sky-400/20 px-1.5 py-0.5 text-sm font-bold tracking-wider text-sky-200">{nota.tipo_operacao.toUpperCase()}</span>
+        </span>
+        <span className="whitespace-nowrap rounded-full bg-emerald-400/20 px-2.5 py-0.5 text-base font-bold text-emerald-200">{hora}</span>
+      </div>
+      <p className="mt-1 truncate text-2xl font-bold leading-tight text-white">{nota.cliente}</p>
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="min-w-0 truncate text-base text-white/55">
+          {nota.vendedor}
+          {!nota.afeta_faturamento ? ' · não entra no faturamento' : ''}
+        </p>
+        <span className="shrink-0 whitespace-nowrap text-base font-bold tabular-nums text-white/85">{formatCurrency(Number(nota.valor))}</span>
+      </div>
+    </li>
+  )
+}
 
 // Orçamento da AT aguardando faturamento: mesmo formato do cartão do pedido, com selo próprio.
 function CardOrcamento({ orcamento, agora }: { orcamento: OrcamentoPendenteTv; agora: number }) {
@@ -410,7 +440,7 @@ export function TvPage() {
   const { ativa: telaCheia, alternar: alternarTelaCheia } = useTelaCheia()
   const { suportado: wakeSuportado, ativa: telaLigada, negado: wakeNegado } = useTelaLigada()
   const { escala, esquerda, topo } = useEscala()
-  const { dados, erro, atualizadoEm, evento, destaques, ultimaNf, orcamentos } = usePainelTv()
+  const { dados, erro, atualizadoEm, evento, destaques, ultimaNf, orcamentos, notasHoje } = usePainelTv()
   // Sem ninguém por perto: depois de cada deploy a TV se atualiza sozinha.
   useAtualizacaoAutomatica()
 
@@ -754,6 +784,9 @@ export function TvPage() {
                     .filter((o) => o.status === 'faturado')
                     .map((o): ItemColuna => ({ chave: `o${o.numero_os}`, desde: o.faturado_em ?? o.created_at, orcamento: o }))
                 : []),
+              ...(coluna.chave === 'faturado'
+                ? notasHoje.map((n): ItemColuna => ({ chave: `n${n.id}`, desde: n.created_at, nota: n }))
+                : []),
             ]
             if (coluna.chave === 'enviado') itens.sort((a, b) => a.desde.localeCompare(b.desde))
             if (coluna.chave === 'faturado') itens.sort((a, b) => b.desde.localeCompare(a.desde))
@@ -784,6 +817,8 @@ export function TvPage() {
                       <Cartao key={it.chave} pedido={it.pedido} coluna={coluna} agora={agora} destaque={!!destaques[it.pedido.numero]} />
                     ) : it.orcamento ? (
                       <CardOrcamento key={it.chave} orcamento={it.orcamento} agora={agora} />
+                    ) : it.nota ? (
+                      <CardNota key={it.chave} nota={it.nota} />
                     ) : null
                   )}
                   {itens.length === 0 && (

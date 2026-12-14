@@ -32,6 +32,18 @@ export interface OrcamentoPendenteTv {
   faturado_em: string | null
 }
 
+// Nota fiscal emitida hoje (função notas_faturadas_hoje_tv): aparece em "Faturados hoje".
+export interface NotaFaturadaTv {
+  id: string
+  numero_nf: string
+  tipo_operacao: string
+  cliente: string
+  vendedor: string
+  valor: number
+  afeta_faturamento: boolean
+  created_at: string
+}
+
 export interface PainelPedido {
   numero: number
   cliente: string
@@ -93,16 +105,18 @@ export function usePainelTv() {
   const [destaques, setDestaques] = useState<Record<number, 'novo' | 'mudou'>>({})
   const [ultimaNf, setUltimaNf] = useState<UltimaNf | null>(null)
   const [orcamentos, setOrcamentos] = useState<OrcamentoPendenteTv[]>([])
+  const [notasHoje, setNotasHoje] = useState<NotaFaturadaTv[]>([])
 
   const anterior = useRef<PainelDados | null>(null)
   const contador = useRef(0)
   const debounce = useRef<ReturnType<typeof setTimeout>>()
 
   const carregar = useCallback(async () => {
-    const [resposta, respostaNf, respostaOrc] = await Promise.all([
+    const [resposta, respostaNf, respostaOrc, respostaNotas] = await Promise.all([
       supabase.rpc('painel_tv'),
       supabase.rpc('ultima_nf_tv'),
       supabase.rpc('orcamentos_pendentes_tv'),
+      supabase.rpc('notas_faturadas_hoje_tv'),
     ])
     const { data, error } = resposta
     if (error) {
@@ -155,6 +169,8 @@ export function usePainelTv() {
     setUltimaNf(respostaNf.error ? null : ((respostaNf.data as UltimaNf | null) ?? null))
     // Orçamentos pendentes de faturamento. Se a função ainda não existir no banco, fica vazio.
     setOrcamentos(respostaOrc.error ? [] : ((respostaOrc.data as OrcamentoPendenteTv[] | null) ?? []))
+    // Notas emitidas hoje (XML). Se a função ainda não existir no banco, fica vazio.
+    setNotasHoje(respostaNotas.error ? [] : ((respostaNotas.data as NotaFaturadaTv[] | null) ?? []))
   }, [])
 
   useEffect(() => {
@@ -177,5 +193,5 @@ export function usePainelTv() {
     }
   }, [carregar])
 
-  return { dados, erro, atualizadoEm, evento, destaques, ultimaNf, orcamentos }
+  return { dados, erro, atualizadoEm, evento, destaques, ultimaNf, orcamentos, notasHoje }
 }
