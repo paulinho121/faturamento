@@ -54,7 +54,7 @@ export function DashboardPage() {
     supabase
       .from('pedido_orientacoes')
       .select('id', { count: 'exact', head: true })
-      .is('arquivo_path', null)
+      .is('respondido_em', null)
       .then(({ count }) => setOrientacoesPendentesCount(count ?? 0))
   }, [profile?.pode_orientar_pedidos])
   const navItems = diretorNavItems(profile, pedidosPendentesCount, orientacoesPendentesCount)

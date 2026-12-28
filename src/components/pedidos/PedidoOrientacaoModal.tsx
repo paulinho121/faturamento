@@ -52,7 +52,14 @@ export function PedidoOrientacaoModal({
     setEnviando(true)
     const { error } = await supabase
       .from('pedido_orientacoes')
-      .insert({ pedido_id: pedido.id, pergunta: pergunta.trim(), solicitado_por: session.user.id })
+      .insert({
+        pedido_id: pedido.id,
+        pergunta: pergunta.trim(),
+        solicitado_por: session.user.id,
+        // PDF do pedido vai junto com a consulta
+        pedido_arquivo_path: pedido.arquivo_path || null,
+        pedido_arquivo_nome: pedido.arquivo_nome || null,
+      })
     setEnviando(false)
     if (error) {
       push('error', `Erro ao enviar para a Bianca: ${error.message}`)
@@ -107,17 +114,19 @@ export function PedidoOrientacaoModal({
                 <p className="mt-xs font-label-md text-label-md text-on-surface-variant">
                   {o.profiles?.full_name ?? 'Faturista'} · {formatDataHora(o.solicitado_em)}
                 </p>
-                {o.arquivo_path ? (
+                {o.respondido_em ? (
                   <div className="mt-sm rounded-lg bg-tertiary/5 p-sm">
                     {o.resposta_texto && <p className="font-body-md text-body-md text-on-surface">{o.resposta_texto}</p>}
-                    <button
-                      type="button"
-                      onClick={() => handleBaixar(o)}
-                      className="mt-xs flex items-center gap-xs font-label-md text-label-md text-tertiary hover:underline"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">attach_file</span>
-                      {o.arquivo_nome}
-                    </button>
+                    {o.arquivo_path && (
+                      <button
+                        type="button"
+                        onClick={() => handleBaixar(o)}
+                        className="mt-xs flex items-center gap-xs font-label-md text-label-md text-tertiary hover:underline"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">attach_file</span>
+                        {o.arquivo_nome}
+                      </button>
+                    )}
                     <p className="mt-xs font-label-md text-label-md text-on-surface-variant">
                       Respondido{o.respondido_em ? ` em ${formatDataHora(o.respondido_em)}` : ''}
                     </p>

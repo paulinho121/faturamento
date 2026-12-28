@@ -36,23 +36,27 @@ export function ResponderOrientacaoModal({
 
   async function handleResponder() {
     if (!session) return
-    if (!arquivo) {
-      push('error', 'Anexe o PDF ou JPEG de orientação.')
+    // Anexo é opcional, mas a resposta precisa ter texto ou arquivo.
+    if (!arquivo && respostaTexto.trim().length === 0) {
+      push('error', 'Escreva a orientação ou anexe um PDF ou JPEG.')
       return
     }
     setEnviando(true)
-    const path = `${orientacao.id}/${Date.now()}-${nomeArquivoSeguro(arquivo.name)}`
-    const { error: uploadError } = await supabase.storage.from('orientacoes').upload(path, arquivo)
-    if (uploadError) {
-      setEnviando(false)
-      push('error', `Erro ao enviar o arquivo: ${uploadError.message}`)
-      return
+    let path: string | null = null
+    if (arquivo) {
+      path = `${orientacao.id}/${Date.now()}-${nomeArquivoSeguro(arquivo.name)}`
+      const { error: uploadError } = await supabase.storage.from('orientacoes').upload(path, arquivo)
+      if (uploadError) {
+        setEnviando(false)
+        push('error', `Erro ao enviar o arquivo: ${uploadError.message}`)
+        return
+      }
     }
     const { error } = await supabase
       .from('pedido_orientacoes')
       .update({
         arquivo_path: path,
-        arquivo_nome: arquivo.name,
+        arquivo_nome: arquivo?.name ?? null,
         resposta_texto: respostaTexto.trim() || null,
         respondido_por: session.user.id,
         respondido_em: new Date().toISOString(),
@@ -60,7 +64,7 @@ export function ResponderOrientacaoModal({
       .eq('id', orientacao.id)
     setEnviando(false)
     if (error) {
-      await supabase.storage.from('orientacoes').remove([path])
+      if (path) await supabase.storage.from('orientacoes').remove([path])
       push('error', `Erro ao responder: ${error.message}`)
       return
     }
@@ -80,7 +84,7 @@ export function ResponderOrientacaoModal({
 
         <div>
           <span className="mb-xs block font-label-md text-label-md text-on-surface-variant">
-            Orientação (PDF ou JPEG)
+            Anexo (PDF ou JPEG, opcional)
           </span>
           {arquivo ? (
             <div className="flex items-center justify-between gap-sm rounded-xl border border-primary/30 bg-primary/5 p-md">
@@ -120,7 +124,7 @@ export function ResponderOrientacaoModal({
 
         <label className="block">
           <span className="mb-xs block font-label-md text-label-md text-on-surface-variant">
-            Observação (opcional)
+            Orientação (texto{arquivo ? ', opcional' : ' ou anexo'})
           </span>
           <textarea
             rows={3}

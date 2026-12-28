@@ -196,11 +196,13 @@ export interface PedidoOrientacao {
   pergunta: string
   solicitado_por: string
   solicitado_em: string
-  arquivo_path: string | null
+  arquivo_path: string | null // orientação anexada pela Bianca (opcional)
   arquivo_nome: string | null
   resposta_texto: string | null
   respondido_por: string | null
-  respondido_em: string | null
+  respondido_em: string | null // consulta respondida = tem data de resposta, com ou sem anexo
+  pedido_arquivo_path: string | null // PDF do pedido no momento da consulta
+  pedido_arquivo_nome: string | null
   // joined fields (from select with relations)
   profiles?: { full_name: string | null } | null
   pedidos?: { numero: number; cliente: string } | null

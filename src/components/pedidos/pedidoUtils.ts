@@ -153,5 +153,5 @@ export function podeAlternarPreVenda(pedido: Pick<Pedido, 'status'>): boolean {
 // resposta da Bianca, ou já com orientação anexada.
 export function statusOrientacao(orientacoes: PedidoOrientacao[] | undefined): 'nenhuma' | 'pendente' | 'respondida' {
   if (!orientacoes || orientacoes.length === 0) return 'nenhuma'
-  return orientacoes.some((o) => !o.arquivo_path) ? 'pendente' : 'respondida'
+  return orientacoes.some((o) => !o.respondido_em) ? 'pendente' : 'respondida'
 }

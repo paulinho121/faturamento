@@ -35,6 +35,24 @@ export function OrientacoesPage() {
     setLoading(false)
   }
 
+  // PDF do pedido, como estava no momento da consulta (bucket "pedidos").
+  async function handleBaixarPedido(o: PedidoOrientacao) {
+    if (!o.pedido_arquivo_path) return
+    const { data, error } = await supabase.storage.from('pedidos').download(o.pedido_arquivo_path)
+    if (error || !data) {
+      push('error', `Erro ao baixar o PDF do pedido: ${error?.message ?? 'não encontrado'}`)
+      return
+    }
+    const url = URL.createObjectURL(data)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = o.pedido_arquivo_nome ?? 'pedido.pdf'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  }
+
   async function handleBaixar(o: PedidoOrientacao) {
     if (!o.arquivo_path) return
     const { data, error } = await supabase.storage.from('orientacoes').download(o.arquivo_path)
@@ -64,8 +82,9 @@ export function OrientacoesPage() {
     )
   }
 
-  const pendentes = orientacoes.filter((o) => !o.arquivo_path)
-  const respondidas = orientacoes.filter((o) => o.arquivo_path)
+  // Respondida = tem data de resposta, com ou sem anexo.
+  const pendentes = orientacoes.filter((o) => !o.respondido_em)
+  const respondidas = orientacoes.filter((o) => !!o.respondido_em)
   const exibidas = aba === 'pendentes' ? pendentes : respondidas
 
   return (
@@ -78,8 +97,8 @@ export function OrientacoesPage() {
         <div className="p-lg border-b border-outline-variant">
           <h3 className="font-title-md text-title-md text-on-surface">Consultas dos Faturistas</h3>
           <p className="font-label-md text-label-md text-on-surface-variant">
-            Dúvidas sobre pedidos (é locação ou venda? é comodato? precisa autorização do diretor?) — anexe uma
-            orientação em PDF ou JPEG.
+            Dúvidas sobre pedidos (é locação ou venda? é comodato? precisa autorização do diretor?). Escreva a
+            orientação e, se quiser, anexe um PDF ou JPEG.
           </p>
         </div>
 
@@ -140,31 +159,45 @@ export function OrientacoesPage() {
                       {o.profiles?.full_name ?? 'Faturista'} · {formatDataHora(o.solicitado_em)}
                     </p>
                   </div>
-                  {!o.arquivo_path && (
-                    <button
-                      type="button"
-                      onClick={() => setRespondendo(o)}
-                      className="flex items-center gap-xs rounded-full bg-primary px-md py-xs font-label-md text-label-md text-on-primary hover:opacity-90"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">attach_file</span>
-                      Responder
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-sm">
+                    {o.pedido_arquivo_path && (
+                      <button
+                        type="button"
+                        onClick={() => handleBaixarPedido(o)}
+                        className="flex items-center gap-xs rounded-full border border-outline-variant px-md py-xs font-label-md text-label-md text-on-surface-variant hover:bg-surface-container-high"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">description</span>
+                        PDF do pedido
+                      </button>
+                    )}
+                    {!o.respondido_em && (
+                      <button
+                        type="button"
+                        onClick={() => setRespondendo(o)}
+                        className="flex items-center gap-xs rounded-full bg-primary px-md py-xs font-label-md text-label-md text-on-primary hover:opacity-90"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">edit_note</span>
+                        Responder
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <p className="mt-sm font-body-md text-body-md text-on-surface">{o.pergunta}</p>
-                {o.arquivo_path && (
+                {o.respondido_em && (
                   <div className="mt-sm rounded-lg bg-tertiary/5 p-sm">
                     {o.resposta_texto && (
                       <p className="font-body-md text-body-md text-on-surface">{o.resposta_texto}</p>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => handleBaixar(o)}
-                      className="mt-xs flex items-center gap-xs font-label-md text-label-md text-tertiary hover:underline"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">attach_file</span>
-                      {o.arquivo_nome}
-                    </button>
+                    {o.arquivo_path && (
+                      <button
+                        type="button"
+                        onClick={() => handleBaixar(o)}
+                        className="mt-xs flex items-center gap-xs font-label-md text-label-md text-tertiary hover:underline"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">attach_file</span>
+                        {o.arquivo_nome}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
